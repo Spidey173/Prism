@@ -8,5 +8,9 @@ node_modules/
 .next/
 data/
 *.py[cod]
+*.tsbuildinfo
+next-env.d.ts
+*.log
+*.tmp
 .DS_Store
 Thumbs.db
