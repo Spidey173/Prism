@@ -4,7 +4,6 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-
 ScaleName = Literal["units", "thousands", "millions", "billions"]
 
 

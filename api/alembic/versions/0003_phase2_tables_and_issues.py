@@ -1,8 +1,9 @@
 """Add table-aware chunks and audit fact metadata."""
 
-from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
+
+from alembic import op
 
 revision = "0003_phase2_tables_and_issues"
 down_revision = "0002_sentence_segments"

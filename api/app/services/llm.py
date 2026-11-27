@@ -7,9 +7,9 @@ import re
 import threading
 import time
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from decimal import Decimal
-from typing import Any, Callable, Protocol, TypeVar
+from typing import Any, Protocol, TypeVar
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -144,7 +144,7 @@ def _record_usage(
         usage_callback(LLMUsage(input_tokens=input_tokens, output_tokens=output_tokens, cost_usd=cost))
 
 
-def _complete_json_with_retries(
+def _complete_json_with_retries[T: BaseModel](
     schema: type[T],
     prompt: str,
     *,

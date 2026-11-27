@@ -1,7 +1,8 @@
 """Add skipped_calls count to audit_runs."""
 
-from alembic import op
 import sqlalchemy as sa
+
+from alembic import op
 
 revision = "0005_skipped_calls"
 down_revision = "0004_semantic_judging"

@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import os
-import structlog
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+import structlog
 from fastapi import HTTPException, UploadFile, status
 from sqlalchemy import delete, func, update
 from sqlalchemy.exc import IntegrityError
@@ -18,10 +18,16 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.db.session import SessionLocal
 from app.models.audit import AuditRun, Document, Page, TextChunk
-from app.repositories.documents import chunks_for_page, find_by_hash, get_document, get_page, latest_run
+from app.repositories.documents import (
+    chunks_for_page,
+    find_by_hash,
+    get_document,
+    get_page,
+    latest_run,
+)
 from app.schemas.documents import AuditStatus, ChunkAnnotation, DocumentCreated, PageAnnotations
-from app.services.pdf_parser import ScannedPdfError, parse_pdf
 from app.services.llm import LLMClient
+from app.services.pdf_parser import ScannedPdfError, parse_pdf
 
 logger = structlog.get_logger(__name__)
 
@@ -134,7 +140,7 @@ def process_document(
         run.stage = "parsing"
         run.progress = 5
         run.skipped_calls = 0
-        run.started_at = run.started_at or datetime.now(timezone.utc)
+        run.started_at = run.started_at or datetime.now(UTC)
         run.stage_timings = {}
         db.commit()
 
@@ -287,7 +293,7 @@ def process_document(
         run.stage = "done"
         run.progress = 100
         run.status = "done"
-        run.finished_at = datetime.now(timezone.utc)
+        run.finished_at = datetime.now(UTC)
         run.stage_timings = {**run.stage_timings, **stage_timings}
         db.commit()
         stage_keys = (
@@ -324,7 +330,7 @@ def _mark_failed(db: Session, document_id: uuid.UUID, reason: str, run_id: uuid.
     run.status = "failed"
     run.stage = "failed"
     run.error = reason[:4000]
-    run.finished_at = datetime.now(timezone.utc)
+    run.finished_at = datetime.now(UTC)
     db.commit()
 
 

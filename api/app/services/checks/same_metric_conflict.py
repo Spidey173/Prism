@@ -24,7 +24,7 @@ def detect_same_metric_conflict(facts: list[FactRecord]) -> list[Finding]:
             groups[(_key(fact.subject), _key(fact.metric), _key(fact.period))].append(fact)
 
     findings: list[Finding] = []
-    for (_subject, metric, period), items in groups.items():
+    for (_subject, _metric, period), items in groups.items():
         distinct: list[FactRecord] = []
         for fact in items:
             if not distinct:

@@ -1,7 +1,8 @@
 """Add cached semantic judgments and review metadata."""
 
-from alembic import op
 import sqlalchemy as sa
+
+from alembic import op
 
 revision = "0004_semantic_judging"
 down_revision = "0003_phase2_tables_and_issues"

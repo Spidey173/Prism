@@ -1,6 +1,6 @@
+import re
 from collections import defaultdict
 from decimal import Decimal
-import re
 
 from app.services.checks.types import FactRecord, Finding
 

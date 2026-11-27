@@ -1,10 +1,11 @@
 """Initial document audit schema."""
-from alembic import op
-import sqlalchemy as sa
 import os
 
+import sqlalchemy as sa
 from pgvector.sqlalchemy import Vector
 from sqlalchemy.dialects import postgresql
+
+from alembic import op
 
 revision = "0001_initial"
 down_revision = None

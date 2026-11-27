@@ -5,8 +5,21 @@ from decimal import Decimal
 from typing import Any
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import (CheckConstraint, DateTime, Enum, Float, ForeignKey, Index, Integer, Numeric,
-                        String, Text, UniqueConstraint, func, text)
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    Enum,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -14,7 +27,7 @@ from app.core.config import get_settings
 from app.db.base import Base
 
 
-class Scale(str, enum.Enum):
+class Scale(enum.StrEnum):
     UNITS = "units"
     THOUSANDS = "thousands"
     MILLIONS = "millions"

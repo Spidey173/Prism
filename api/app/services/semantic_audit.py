@@ -17,7 +17,12 @@ from app.schemas.semantic import SemanticJudgmentBatch, SemanticPairInput
 from app.services.cost_control import AuditCostLimitReached
 from app.services.fact_extraction import budgeted_client
 from app.services.llm import LLMClient, OutputTokenRateLimiter
-from app.services.semantic_candidates import CandidateClaim, CandidatePair, generate_candidate_pairs, is_claim_like
+from app.services.semantic_candidates import (
+    CandidateClaim,
+    CandidatePair,
+    generate_candidate_pairs,
+    is_claim_like,
+)
 
 logger = structlog.get_logger(__name__)
 _SYSTEM = (
@@ -95,7 +100,7 @@ def fetch_candidate_pairs(db: Session, document_id: UUID, settings: Settings, ru
     eligible = [(chunk, page_number) for chunk, page_number in rows if is_claim_like(chunk.text)]
     claims = {chunk.id: _claim(chunk, page_number) for chunk, page_number in eligible}
     nearest: dict[UUID, list[tuple[CandidateClaim, float]]] = {}
-    for chunk, page_number in eligible:
+    for chunk, _page_number in eligible:
         if chunk.embedding is None:
             continue
         distance = TextChunk.embedding.cosine_distance(chunk.embedding).label("cosine_distance")

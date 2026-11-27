@@ -1,6 +1,7 @@
-.PHONY: up down logs migrate revision lint typecheck test eval eval-real db-local migrate-local dev-api dev-web audit-sample
+.PHONY: up down logs migrate revision lint typecheck test test-unit eval eval-real db-local migrate-local dev-api dev-web audit-sample
 
 PYTHON := $(shell if [ -x api/.venv/bin/python ]; then echo api/.venv/bin/python; else echo python3; fi)
+RUFF := $(shell if [ -x api/.venv/bin/ruff ]; then echo api/.venv/bin/ruff; else echo ruff; fi)
 
 up:
 	docker compose up --build
@@ -18,10 +19,13 @@ revision:
 	docker compose exec api alembic revision --autogenerate -m "$(m)"
 
 lint:
-	docker compose exec api ruff check .
+	cd api && ../$(RUFF) check .
 
 typecheck:
-	docker compose exec api mypy app
+	cd web && npm run typecheck
+
+test-unit:
+	cd api && ../$(PYTHON) -m pytest tests/test_checks tests/test_value_normalization.py tests/test_semantic_candidates.py tests/test_llm.py tests/test_retry_and_skip.py -v
 
 test:
 	set -a; . ./.env; set +a; cd api && pytest

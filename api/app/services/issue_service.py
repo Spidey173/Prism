@@ -7,7 +7,13 @@ from sqlalchemy.orm import Session
 from app.models.audit import IssueFeedback
 from app.repositories.documents import get_document, latest_run
 from app.repositories.issues import evidence_for_issue, get_issue, list_issues
-from app.schemas.issues import DocumentHealth, IssueEvidenceView, IssueFeedbackRequest, IssueFeedbackResponse, IssueView
+from app.schemas.issues import (
+    DocumentHealth,
+    IssueEvidenceView,
+    IssueFeedbackRequest,
+    IssueFeedbackResponse,
+    IssueView,
+)
 
 _SEVERITY_WEIGHT = {"high": 15, "med": 7, "low": 3}
 

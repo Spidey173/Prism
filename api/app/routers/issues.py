@@ -4,7 +4,12 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
-from app.schemas.issues import DocumentHealth, IssueFeedbackRequest, IssueFeedbackResponse, IssueView
+from app.schemas.issues import (
+    DocumentHealth,
+    IssueFeedbackRequest,
+    IssueFeedbackResponse,
+    IssueView,
+)
 from app.services.issue_service import read_health, read_issues, record_feedback
 
 router = APIRouter(tags=["issues"])

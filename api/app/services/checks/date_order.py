@@ -1,6 +1,6 @@
+import re
 from collections import defaultdict
 from datetime import date, datetime
-import re
 
 from app.services.checks.types import FactRecord, Finding
 

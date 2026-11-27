@@ -6,7 +6,7 @@ from io import BytesIO
 from pathlib import Path
 
 from fastapi import UploadFile
-from sqlalchemy import select, func
+from sqlalchemy import func, select
 
 from app.db.session import SessionLocal
 from app.models.audit import AuditRun, Fact, Issue
