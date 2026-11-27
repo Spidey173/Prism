@@ -83,7 +83,6 @@ def _build_page(
     previous: tuple[int, int] | None = None
     for item in raw_words:
         x0, y0, x1, y1, raw_text, block_no, line_no, word_no = item[:8]
-        raw_rect = fitz.Rect(x0, y0, x1, y1)
         word_center = fitz.Point((x0 + x1) / 2, (y0 + y1) / 2)
         if any(table_rect.contains(word_center) for table_rect in table_rects):
             continue

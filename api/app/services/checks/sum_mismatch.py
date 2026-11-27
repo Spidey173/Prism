@@ -1,6 +1,5 @@
 from collections import defaultdict
 from decimal import Decimal
-from uuid import UUID
 
 from app.services.checks.types import FactRecord, Finding
 
