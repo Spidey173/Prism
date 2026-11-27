@@ -1,14 +1,20 @@
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
 from uuid import uuid4
 
+import pytest
+
 from app.core.config import Settings
+from app.main import app
+from app.schemas.documents import AuditStatus
 from app.services import document_service, semantic_audit
 from app.services.fact_extraction import extract_facts
-from app.services.llm import FakeLLMClient
+from app.services.llm import FakeLLMClient, OpenAICompatibleLLMClient, _LLMHTTPError
 from app.services.semantic_candidates import CandidateClaim, CandidatePair
 
 
@@ -115,4 +121,73 @@ def test_read_page_annotations_returns_requested_page_only_and_logs_size() -> No
     assert mock_log_info.call_args.args[0] == "page_annotations_served"
     assert mock_log_info.call_args.kwargs["page_number"] == 3
     assert mock_log_info.call_args.kwargs["response_bytes"] > 0
+
+
+def test_audit_status_skipped_calls_backwards_compatible_and_in_openapi() -> None:
+    status_obj = AuditStatus(
+        document_id=uuid4(),
+        audit_run_id=uuid4(),
+        status="done",
+        stage="done",
+        progress=100,
+    )
+    assert status_obj.skipped_calls == 0
+
+    schema = app.openapi()["components"]["schemas"]["AuditStatus"]
+    assert "skipped_calls" in schema["properties"]
+    assert schema["properties"]["skipped_calls"].get("default") == 0
+
+
+def test_openai_compatible_retry_exhaustion_raises_http_error() -> None:
+    from pydantic import BaseModel
+
+    class Out(BaseModel):
+        ok: bool
+
+    settings = Settings(_env_file=None, llm_provider="openai", llm_api_key="sk-mock")
+
+    def make_429() -> HTTPError:
+        return HTTPError(
+            url="https://api.openai.com/v1/chat/completions",
+            code=429,
+            msg="Too Many Requests",
+            hdrs={},  # type: ignore[arg-type]
+            fp=BytesIO(b"rate limit"),
+        )
+
+    sleeps: list[float] = []
+    with (
+        patch("app.services.llm.urlopen", side_effect=[make_429() for _ in range(6)]),
+        patch("app.services.llm.time.sleep", side_effect=sleeps.append),
+        pytest.raises(_LLMHTTPError, match="429"),
+    ):
+        OpenAICompatibleLLMClient(settings).complete_json("sys", "prompt", Out)
+
+    assert len(sleeps) == 5
+
+
+def test_openai_compatible_does_not_retry_non_transient_401() -> None:
+    from pydantic import BaseModel
+
+    class Out(BaseModel):
+        ok: bool
+
+    settings = Settings(_env_file=None, llm_provider="openai", llm_api_key="sk-bad")
+    err_401 = HTTPError(
+        url="https://api.openai.com/v1/chat/completions",
+        code=401,
+        msg="Unauthorized",
+        hdrs={},  # type: ignore[arg-type]
+        fp=BytesIO(b"invalid api key"),
+    )
+
+    with (
+        patch("app.services.llm.urlopen", side_effect=err_401) as mock_open,
+        patch("app.services.llm.time.sleep") as mock_sleep,
+        pytest.raises(_LLMHTTPError, match="401"),
+    ):
+        OpenAICompatibleLLMClient(settings).complete_json("sys", "prompt", Out)
+
+    assert mock_open.call_count == 1
+    mock_sleep.assert_not_called()
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from typing import Any, cast
 from uuid import UUID
 
 import structlog
@@ -23,12 +24,15 @@ logger = structlog.get_logger(__name__)
 def run_deterministic_checks(db: Session, run: AuditRun, document_id: UUID) -> int:
     db.execute(delete(IssueEvidence).where(IssueEvidence.issue_id.in_(select(Issue.id).where(Issue.audit_run_id == run.id))))
     db.execute(delete(Issue).where(Issue.audit_run_id == run.id))
-    rows = db.execute(
-        select(Fact, Page.id, TextChunk.bboxes, TextChunk.chunk_type, TextChunk.table_cells)
-        .join(Page, (Fact.page_number == Page.page_number) & (Page.document_id == document_id))
-        .join(TextChunk, Fact.chunk_id == TextChunk.id)
-        .where(Fact.document_id == document_id, Fact.audit_run_id == run.id)
-    ).all()
+    rows = cast(
+        list[tuple[Fact, UUID, list[list[float]], str, list[dict[str, Any]]]],
+        db.execute(
+            select(Fact, Page.id, TextChunk.bboxes, TextChunk.chunk_type, TextChunk.table_cells)
+            .join(Page, (Fact.page_number == Page.page_number) & (Page.document_id == document_id))
+            .join(TextChunk, Fact.chunk_id == TextChunk.id)
+            .where(Fact.document_id == document_id, Fact.audit_run_id == run.id)
+        ).all(),
+    )
     records = [
         FactRecord(
             id=fact.id,

@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 from collections import defaultdict
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 import structlog
@@ -104,19 +104,22 @@ def fetch_candidate_pairs(db: Session, document_id: UUID, settings: Settings, ru
         if chunk.embedding is None:
             continue
         distance = TextChunk.embedding.cosine_distance(chunk.embedding).label("cosine_distance")
-        neighbors = db.execute(
-            select(TextChunk, Page.page_number, distance)
-            .join(Page, TextChunk.page_id == Page.id)
-            .where(
-                TextChunk.document_id == document_id,
-                TextChunk.chunk_type == "sentence",
-                TextChunk.embedding.is_not(None),
-                TextChunk.id != chunk.id,
-                TextChunk.sentence_id != chunk.sentence_id,
-            )
-            .order_by(distance)
-            .limit(settings.semantic_top_k)
-        ).all()
+        neighbors = cast(
+            list[tuple[TextChunk, int, float]],
+            db.execute(
+                select(TextChunk, Page.page_number, distance)
+                .join(Page, TextChunk.page_id == Page.id)
+                .where(
+                    TextChunk.document_id == document_id,
+                    TextChunk.chunk_type == "sentence",
+                    TextChunk.embedding.is_not(None),
+                    TextChunk.id != chunk.id,
+                    TextChunk.sentence_id != chunk.sentence_id,
+                )
+                .order_by(distance)
+                .limit(settings.semantic_top_k)
+            ).all(),
+        )
         nearest[chunk.id] = [
             (_claim(candidate, candidate_page), max(-1.0, min(1.0, 1.0 - float(cosine_distance))))
             for candidate, candidate_page, cosine_distance in neighbors

@@ -9,7 +9,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Sequence
 from decimal import Decimal
-from typing import Any, Protocol, TypeVar
+from typing import Any, Protocol, TypeVar, cast
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -81,7 +81,7 @@ def _urlopen_json_with_retry(request: Request, timeout: int, provider_label: str
     for attempt in range(_MAX_HTTP_RETRIES + 1):
         try:
             with urlopen(request, timeout=timeout) as response:
-                return json.loads(response.read())
+                return cast(dict[str, Any], json.loads(response.read()))
         except HTTPError as exc:
             err_text = ""
             try:

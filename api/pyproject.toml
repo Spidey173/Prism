@@ -30,7 +30,6 @@ ignore = ["E501", "B008"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-plugins = ["sqlalchemy.ext.mypy.plugin"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

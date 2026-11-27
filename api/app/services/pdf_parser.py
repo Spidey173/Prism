@@ -5,7 +5,7 @@ from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from typing import Any
 
-import fitz
+import fitz  # type: ignore[import-untyped]
 import pysbd  # type: ignore[import-untyped]
 
 

@@ -39,7 +39,7 @@ def detect_percent_mismatch(facts: list[FactRecord]) -> list[Finding]:
                     base_value = base.comparable_value
                     current_value = current.comparable_value
                     percent_value = percent.comparable_value
-                    if base_value in (None, Decimal(0)) or current_value is None or percent_value is None or _stem(base.metric) != _stem(current.metric):
+                    if base_value is None or base_value == Decimal(0) or current_value is None or percent_value is None or _stem(base.metric) != _stem(current.metric):
                         continue
                     if stem and stem != _stem(base.metric):
                         continue

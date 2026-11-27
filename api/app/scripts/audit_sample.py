@@ -37,10 +37,11 @@ def main() -> int:
             llm_client=FakeLLMClient(handler=sample_fake_response) if args.fake_llm else None,
         )
         db.expire_all()
-        run = latest_run(db, result.id)
-        if run is None:
+        latest = latest_run(db, result.id)
+        if latest is None:
             print("Audit did not create an audit run.")
             return 1
+        run = latest
         fact_count = db.scalar(select(func.count(Fact.id)).where(Fact.audit_run_id == run.id)) or 0
         issues = list(db.scalars(select(Issue).where(Issue.audit_run_id == run.id).order_by(Issue.severity, Issue.type)))
         report = {

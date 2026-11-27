@@ -92,6 +92,7 @@ def _scalar(raw: str) -> tuple[Decimal | None, str, str | None]:
     cleaned = re.sub(r"\b(?:USD|EUR|GBP|percent|thousands?|millions?|billions?)\b", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"(?<=\d)[kmb]\b", "", cleaned, flags=re.IGNORECASE).strip()
     cleaned = cleaned.replace(",", "")
+    number: Decimal | None
     try:
         number = Decimal(cleaned)
     except InvalidOperation:
