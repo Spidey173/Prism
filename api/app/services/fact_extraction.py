@@ -173,43 +173,49 @@ def extract_facts(
     total = 0
     batch_size = 16
     batches = [candidates[index:index + batch_size] for index in range(0, len(candidates), batch_size)]
-    for batch in batches:
-        payload = {"sentences": [_chunk_payload(chunk, page) for chunk, page in batch]}
-        refs = {chunk.id: (chunk, page) for chunk, page in batch}
-        prompt = _delimited_payload(payload)
+
+    def _run_call(
+        payload: dict[str, Any],
+        refs: dict[UUID, tuple[TextChunk, int]],
+        max_tokens: int,
+        event: str,
+    ) -> tuple[int, bool]:
         assert client is not None
         try:
-            result = client.complete_json(_SYSTEM, prompt, FactExtractionResponse, max_tokens=600)
+            result = client.complete_json(_SYSTEM, _delimited_payload(payload), FactExtractionResponse, max_tokens=max_tokens)
         except AuditCostLimitReached:
             run.stage_timings = {**run.stage_timings, "llm_cost_limit_reached": True}
             db.commit()
             logger.warning("audit_llm_cost_limit_reached", document_id=str(document_id), stage="fact_extraction")
-            break
+            return 0, True
         except Exception as exc:
             run.skipped_calls = (run.skipped_calls or 0) + 1
             db.commit()
-            logger.warning("fact_extraction_batch_skipped", document_id=str(document_id), error=str(exc))
-            continue
-        total += _persist_facts(db, run.id, document_id, refs, result)
+            logger.warning(event, document_id=str(document_id), error=str(exc))
+            return 0, False
+        return _persist_facts(db, run.id, document_id, refs, result), False
+
+    for batch in batches:
+        added, stopped = _run_call(
+            {"sentences": [_chunk_payload(chunk, page) for chunk, page in batch]},
+            {chunk.id: (chunk, page) for chunk, page in batch},
+            600,
+            "fact_extraction_batch_skipped",
+        )
+        total += added
+        if stopped:
+            break
 
     for chunk, page in tables:
-        refs = {chunk.id: (chunk, page)}
-        payload = {"table": _chunk_payload(chunk, page)}
-        prompt = _delimited_payload(payload)
-        assert client is not None
-        try:
-            result = client.complete_json(_SYSTEM, prompt, FactExtractionResponse, max_tokens=700)
-        except AuditCostLimitReached:
-            run.stage_timings = {**run.stage_timings, "llm_cost_limit_reached": True}
-            db.commit()
-            logger.warning("audit_llm_cost_limit_reached", document_id=str(document_id), stage="fact_extraction")
+        added, stopped = _run_call(
+            {"table": _chunk_payload(chunk, page)},
+            {chunk.id: (chunk, page)},
+            700,
+            "fact_extraction_table_skipped",
+        )
+        total += added
+        if stopped:
             break
-        except Exception as exc:
-            run.skipped_calls = (run.skipped_calls or 0) + 1
-            db.commit()
-            logger.warning("fact_extraction_table_skipped", document_id=str(document_id), page=page, error=str(exc))
-            continue
-        total += _persist_facts(db, run.id, document_id, refs, result)
 
     logger.info("fact_extraction_completed", document_id=str(document_id), facts=total, chunks=len(candidates) + len(tables))
     return total
