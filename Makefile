@@ -1,4 +1,6 @@
-.PHONY: up down logs migrate revision lint typecheck test eval db-local migrate-local dev-api dev-web audit-sample
+.PHONY: up down logs migrate revision lint typecheck test eval eval-real db-local migrate-local dev-api dev-web audit-sample
+
+PYTHON := $(shell if [ -x api/.venv/bin/python ]; then echo api/.venv/bin/python; else echo python3; fi)
 
 up:
 	docker compose up --build
@@ -39,7 +41,10 @@ dev-web:
 	cd web && npm run dev
 
 eval:
-	python eval/run_eval.py
+	LLM_PROVIDER=fake $(PYTHON) eval/run_eval.py --fake-llm
+
+eval-real:
+	set -a; . ./.env; set +a; $(PYTHON) eval/run_eval.py
 
 audit-sample:
 	set -a; . ./.env; set +a; cd api && python -m app.scripts.audit_sample $(ARGS)

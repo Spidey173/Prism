@@ -1,0 +1,23 @@
+{
+  "document": "07_borderless_and_edge_cases.pdf",
+  "is_clean": false,
+  "notes": "Stress test: unruled borderless table error, short same-page contradiction, 0.5% rounding tolerance decoy, and $2.5M vs $2,500,000 scale decoy.",
+  "expected_issues": [
+    {
+      "type": "sum_mismatch",
+      "page": 1,
+      "pages": [
+        1
+      ],
+      "snippet": "90"
+    },
+    {
+      "type": "semantic_contradiction",
+      "page": 1,
+      "pages": [
+        1
+      ],
+      "snippet": "refunds"
+    }
+  ]
+}

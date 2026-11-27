@@ -118,6 +118,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
 .connector-note { margin: 8px 0; color: var(--red); font: 10px 'DM Mono', monospace; }
 .debug-toggle { width: 100%; margin-top: 15px; padding: 10px; border: 1px solid var(--line); background: transparent; color: #60727a; font: 10px 'DM Mono', monospace; text-align: left; cursor: pointer; }
 .debug-list { max-height: 240px; overflow: auto; }
-.debug-list button { display: block; width: 100%; padding: 8px; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: #60727a; font-size: 10px; text-align: left; }
+.debug-list button { display: block; width: 100%; padding: 8px; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: #60727a; font-size: 10px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.debug-list button.selected { background: #f1eee7; color: var(--ink); box-shadow: inset 2px 0 var(--red); }
 @media (max-width: 900px) { .audit-layout { grid-template-columns: minmax(0, 1fr); } .issues-panel { border-left: 0; border-top: 1px solid var(--line); } .pdf-stage { max-height: 70vh; } }
 @media (max-width: 600px) { .landing-topbar, .topbar { padding-inline: 17px; } .issue-count { font-size: 8px; } .landing-content { padding-top: 58px; } .landing-content h1 { font-size: 52px; } .upload-actions { align-items: flex-start; flex-direction: column; padding-top: 14px; } .document-heading { align-items: flex-start; flex-direction: column; } .viewer-controls { flex-wrap: wrap; } .pdf-stage { padding: 12px; } .stage-list { flex-direction: column; } }

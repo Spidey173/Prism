@@ -14,7 +14,7 @@ from app.core.config import Settings
 from app.models.audit import AuditRun, Fact, Page, TextChunk
 from app.schemas.facts import FactExtractionResponse, LLMUsage
 from app.services.cost_control import AuditCostLimitReached, BudgetedLLMClient
-from app.services.llm import FakeLLMClient, LLMClient, build_llm_client
+from app.services.llm import FakeLLMClient, LLMClient, OutputTokenRateLimiter, build_llm_client
 from app.services.value_normalization import contains_number_or_date, normalize_value
 
 logger = structlog.get_logger(__name__)
@@ -58,8 +58,9 @@ def budgeted_client(
     run: AuditRun,
     settings: Settings,
     llm_client: LLMClient | None = None,
+    rate_limiter: OutputTokenRateLimiter | None = None,
 ) -> LLMClient:
-    provider = llm_client or build_llm_client(settings, audit_usage_callback(db, run.id))
+    provider = llm_client or build_llm_client(settings, audit_usage_callback(db, run.id), rate_limiter=rate_limiter)
     if isinstance(provider, FakeLLMClient):
         return provider
 
@@ -141,6 +142,7 @@ def extract_facts(
     document_id: UUID,
     settings: Settings,
     llm_client: LLMClient | None = None,
+    rate_limiter: OutputTokenRateLimiter | None = None,
 ) -> int:
     db.execute(delete(Fact).where(Fact.audit_run_id == run.id))
     db.commit()
@@ -167,7 +169,7 @@ def extract_facts(
 
     client = llm_client
     if client is None and (candidates or tables):
-        client = budgeted_client(db, run, settings)
+        client = budgeted_client(db, run, settings, rate_limiter=rate_limiter)
     total = 0
     batch_size = 16
     batches = [candidates[index:index + batch_size] for index in range(0, len(candidates), batch_size)]
@@ -177,12 +179,17 @@ def extract_facts(
         prompt = _delimited_payload(payload)
         assert client is not None
         try:
-            result = client.complete_json(_SYSTEM, prompt, FactExtractionResponse)
+            result = client.complete_json(_SYSTEM, prompt, FactExtractionResponse, max_tokens=600)
         except AuditCostLimitReached:
             run.stage_timings = {**run.stage_timings, "llm_cost_limit_reached": True}
             db.commit()
             logger.warning("audit_llm_cost_limit_reached", document_id=str(document_id), stage="fact_extraction")
             break
+        except Exception as exc:
+            run.skipped_calls = (run.skipped_calls or 0) + 1
+            db.commit()
+            logger.warning("fact_extraction_batch_skipped", document_id=str(document_id), error=str(exc))
+            continue
         total += _persist_facts(db, run.id, document_id, refs, result)
 
     for chunk, page in tables:
@@ -191,12 +198,17 @@ def extract_facts(
         prompt = _delimited_payload(payload)
         assert client is not None
         try:
-            result = client.complete_json(_SYSTEM, prompt, FactExtractionResponse)
+            result = client.complete_json(_SYSTEM, prompt, FactExtractionResponse, max_tokens=700)
         except AuditCostLimitReached:
             run.stage_timings = {**run.stage_timings, "llm_cost_limit_reached": True}
             db.commit()
             logger.warning("audit_llm_cost_limit_reached", document_id=str(document_id), stage="fact_extraction")
             break
+        except Exception as exc:
+            run.skipped_calls = (run.skipped_calls or 0) + 1
+            db.commit()
+            logger.warning("fact_extraction_table_skipped", document_id=str(document_id), page=page, error=str(exc))
+            continue
         total += _persist_facts(db, run.id, document_id, refs, result)
 
     logger.info("fact_extraction_completed", document_id=str(document_id), facts=total, chunks=len(candidates) + len(tables))

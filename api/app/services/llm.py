@@ -4,6 +4,9 @@ import json
 import logging
 import os
 import re
+import threading
+import time
+from collections import deque
 from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any, Callable, Protocol, TypeVar
@@ -19,6 +22,89 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
 UsageCallback = Callable[[LLMUsage], None]
+_MAX_HTTP_RETRIES = 5
+
+
+class _LLMHTTPError(RuntimeError):
+    def __init__(self, code: int, reason: Any, body: str) -> None:
+        self.code = code
+        self.reason = reason
+        self.body = body
+        super().__init__(f"LLM HTTP {code} request failed: {reason} - {body[:300]}")
+
+
+class OutputTokenRateLimiter:
+    """Simple sliding-window limiter for output tokens per minute."""
+
+    def __init__(self, max_per_minute: int) -> None:
+        self.max_per_minute = max_per_minute
+        self._events: deque[tuple[float, int]] = deque()
+        self._lock = threading.Lock()
+
+    def acquire(self, estimated_tokens: int) -> None:
+        need = min(max(1, estimated_tokens), self.max_per_minute)
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                while self._events and now - self._events[0][0] >= 60.0:
+                    self._events.popleft()
+                used = sum(tokens for _, tokens in self._events)
+                if used + need <= self.max_per_minute or not self._events:
+                    return
+                wait = 60.0 - (now - self._events[0][0]) + 0.05
+            time.sleep(max(0.05, wait))
+
+    def record(self, tokens: int) -> None:
+        if tokens <= 0:
+            return
+        with self._lock:
+            self._events.append((time.monotonic(), tokens))
+
+
+def _retry_delay(attempt: int, retry_after: str | None, err_text: str) -> float:
+    if retry_after:
+        try:
+            return max(0.1, float(retry_after.strip()) + 0.1)
+        except ValueError:
+            pass
+    match = re.search(r"try again in\s+(\d+(?:\.\d+)?)\s*(ms|s|seconds?)?", err_text, flags=re.IGNORECASE)
+    if match:
+        value = float(match.group(1))
+        unit = (match.group(2) or "s").lower()
+        if unit == "ms":
+            value /= 1000.0
+        return max(0.1, value + 0.1)
+    return min(60.0, float(2**attempt))
+
+
+def _urlopen_json_with_retry(request: Request, timeout: int, provider_label: str) -> dict[str, Any]:
+    for attempt in range(_MAX_HTTP_RETRIES + 1):
+        try:
+            with urlopen(request, timeout=timeout) as response:
+                return json.loads(response.read())
+        except HTTPError as exc:
+            err_text = ""
+            try:
+                err_text = exc.read().decode("utf-8", errors="ignore")
+            except Exception:
+                pass
+            if (exc.code == 429 or 500 <= exc.code < 600) and attempt < _MAX_HTTP_RETRIES:
+                retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                delay = _retry_delay(attempt, retry_after, err_text)
+                logger.warning(
+                    "%s HTTP %s; retrying in %.2fs (%d/%d)",
+                    provider_label,
+                    exc.code,
+                    delay,
+                    attempt + 1,
+                    _MAX_HTTP_RETRIES,
+                )
+                time.sleep(delay)
+                continue
+            raise _LLMHTTPError(exc.code, exc.reason, err_text) from exc
+        except (URLError, TimeoutError) as exc:
+            raise RuntimeError(f"{provider_label} request connection failed: {exc}") from exc
+    raise RuntimeError(f"{provider_label} request exhausted retries.")
 
 
 def extract_json_payload(raw: str) -> str:
@@ -37,18 +123,24 @@ def extract_json_payload(raw: str) -> str:
 
 
 class LLMClient(Protocol):
-    def complete_json(self, system: str, prompt: str, schema: type[T]) -> T: ...
+    def complete_json(self, system: str, prompt: str, schema: type[T], max_tokens: int | None = None) -> T: ...
 
 
 class OpenAICompatibleLLMClient:
     """Universal client for any OpenAI-compatible API (OpenAI, Gemini, Groq, Ollama, vLLM, OpenRouter, DeepSeek, etc.)."""
 
-    def __init__(self, settings: Settings, usage_callback: UsageCallback | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        usage_callback: UsageCallback | None = None,
+        rate_limiter: OutputTokenRateLimiter | None = None,
+    ) -> None:
         self.settings = settings
         self.usage_callback = usage_callback
+        self.rate_limiter = rate_limiter
         self.supports_response_format = True
 
-    def complete_json(self, system: str, prompt: str, schema: type[T]) -> T:
+    def complete_json(self, system: str, prompt: str, schema: type[T], max_tokens: int | None = None) -> T:
         schema_json = json.dumps(schema.model_json_schema(), ensure_ascii=False)
         current_prompt = f"Return one JSON object matching this schema exactly:\n{schema_json}\n\n{prompt}"
         api_base = self.settings.llm_api_base.rstrip("/")
@@ -66,6 +158,7 @@ class OpenAICompatibleLLMClient:
 
         last_error: Exception | None = None
         timeout = getattr(self.settings, "llm_timeout_seconds", 90)
+        token_cap = min(max_tokens, self.settings.llm_max_output_tokens) if max_tokens is not None else self.settings.llm_max_output_tokens
 
         for attempt in range(3):
             body: dict[str, Any] = {
@@ -74,7 +167,7 @@ class OpenAICompatibleLLMClient:
                     {"role": "system", "content": system},
                     {"role": "user", "content": current_prompt},
                 ],
-                "max_tokens": self.settings.llm_max_output_tokens,
+                "max_tokens": token_cap,
             }
             if self.supports_response_format:
                 body["response_format"] = {"type": "json_object"}
@@ -85,25 +178,21 @@ class OpenAICompatibleLLMClient:
                 headers=headers,
                 method="POST",
             )
+            if self.rate_limiter is not None:
+                self.rate_limiter.acquire(token_cap)
             try:
-                with urlopen(request, timeout=timeout) as response:
-                    payload = json.loads(response.read())
-            except HTTPError as exc:
-                err_text = ""
-                try:
-                    err_text = exc.read().decode("utf-8", errors="ignore")
-                except Exception:
-                    pass
-                if exc.code == 400 and self.supports_response_format and "response_format" in err_text.lower():
+                payload = _urlopen_json_with_retry(request, timeout, "LLM")
+            except _LLMHTTPError as exc:
+                if exc.code == 400 and self.supports_response_format and "response_format" in exc.body.lower():
                     self.supports_response_format = False
                     continue
-                raise RuntimeError(f"LLM HTTP {exc.code} request failed: {exc.reason} - {err_text[:300]}") from exc
-            except (URLError, TimeoutError) as exc:
-                raise RuntimeError(f"LLM request connection failed: {exc}") from exc
+                raise
 
             usage = payload.get("usage", {})
             input_tokens = int(usage.get("prompt_tokens", 0))
             output_tokens = int(usage.get("completion_tokens", 0))
+            if self.rate_limiter is not None:
+                self.rate_limiter.record(output_tokens or token_cap)
             cost = (
                 Decimal(input_tokens) * self.settings.llm_input_usd_per_million
                 + Decimal(output_tokens) * self.settings.llm_output_usd_per_million
@@ -136,11 +225,17 @@ class OpenAICompatibleLLMClient:
 class AnthropicLLMClient:
     """Client for Anthropic Claude native Messages API."""
 
-    def __init__(self, settings: Settings, usage_callback: UsageCallback | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        usage_callback: UsageCallback | None = None,
+        rate_limiter: OutputTokenRateLimiter | None = None,
+    ) -> None:
         self.settings = settings
         self.usage_callback = usage_callback
+        self.rate_limiter = rate_limiter
 
-    def complete_json(self, system: str, prompt: str, schema: type[T]) -> T:
+    def complete_json(self, system: str, prompt: str, schema: type[T], max_tokens: int | None = None) -> T:
         schema_json = json.dumps(schema.model_json_schema(), ensure_ascii=False)
         current_prompt = f"Return one JSON object matching this schema exactly:\n{schema_json}\n\n{prompt}"
         api_base = (self.settings.llm_api_base or "https://api.anthropic.com/v1").rstrip("/")
@@ -155,6 +250,7 @@ class AnthropicLLMClient:
 
         last_error: Exception | None = None
         timeout = getattr(self.settings, "llm_timeout_seconds", 90)
+        token_cap = min(max_tokens, self.settings.llm_max_output_tokens) if max_tokens is not None else self.settings.llm_max_output_tokens
 
         for attempt in range(3):
             body = {
@@ -163,7 +259,7 @@ class AnthropicLLMClient:
                 "messages": [
                     {"role": "user", "content": current_prompt},
                 ],
-                "max_tokens": self.settings.llm_max_output_tokens,
+                "max_tokens": token_cap,
             }
             request = Request(
                 endpoint,
@@ -171,22 +267,15 @@ class AnthropicLLMClient:
                 headers=headers,
                 method="POST",
             )
-            try:
-                with urlopen(request, timeout=timeout) as response:
-                    payload = json.loads(response.read())
-            except HTTPError as exc:
-                err_text = ""
-                try:
-                    err_text = exc.read().decode("utf-8", errors="ignore")
-                except Exception:
-                    pass
-                raise RuntimeError(f"Anthropic HTTP {exc.code} request failed: {exc.reason} - {err_text[:300]}") from exc
-            except (URLError, TimeoutError) as exc:
-                raise RuntimeError(f"Anthropic request failed: {exc}") from exc
+            if self.rate_limiter is not None:
+                self.rate_limiter.acquire(token_cap)
+            payload = _urlopen_json_with_retry(request, timeout, "Anthropic")
 
             usage = payload.get("usage", {})
             input_tokens = int(usage.get("input_tokens", 0))
             output_tokens = int(usage.get("output_tokens", 0))
+            if self.rate_limiter is not None:
+                self.rate_limiter.record(output_tokens or token_cap)
             cost = (
                 Decimal(input_tokens) * self.settings.llm_input_usd_per_million
                 + Decimal(output_tokens) * self.settings.llm_output_usd_per_million
@@ -227,8 +316,8 @@ class FakeLLMClient:
         self.handler = handler
         self.calls = 0
 
-    def complete_json(self, system: str, prompt: str, schema: type[T]) -> T:
-        del system
+    def complete_json(self, system: str, prompt: str, schema: type[T], max_tokens: int | None = None) -> T:
+        del system, max_tokens
         self.calls += 1
         last_error: Exception | None = None
         for _attempt in range(3):
@@ -238,6 +327,8 @@ class FakeLLMClient:
                 value = self.handler(prompt, schema)
             else:
                 value = {"facts": []} if schema.__name__ == "FactExtractionResponse" else {"judgments": []}
+            if isinstance(value, Exception):
+                raise value
             if isinstance(value, BaseModel):
                 value = value.model_dump(mode="json")
             try:
@@ -250,9 +341,16 @@ class FakeLLMClient:
         raise ValueError(f"Fake LLM returned invalid JSON after 2 retries: {last_error}")
 
 
-def build_llm_client(settings: Settings, usage_callback: UsageCallback | None = None) -> LLMClient:
+def build_llm_client(
+    settings: Settings,
+    usage_callback: UsageCallback | None = None,
+    rate_limiter: OutputTokenRateLimiter | None = None,
+) -> LLMClient:
     """Build the appropriate LLM client based on the provider in settings."""
     provider = settings.llm_provider.lower().strip()
+    limiter = rate_limiter
+    if limiter is None and settings.llm_max_output_tokens_per_min and settings.llm_max_output_tokens_per_min > 0:
+        limiter = OutputTokenRateLimiter(settings.llm_max_output_tokens_per_min)
 
     # 1. Deterministic test clients
     if provider in ("fake", "mock", "test"):
@@ -267,7 +365,7 @@ def build_llm_client(settings: Settings, usage_callback: UsageCallback | None = 
             raise ValueError(
                 "API key required for Anthropic. Set ANTHROPIC_API_KEY or LLM_API_KEY in your environment."
             )
-        return AnthropicLLMClient(settings, usage_callback)
+        return AnthropicLLMClient(settings, usage_callback, rate_limiter=limiter)
 
     # 3. All OpenAI-compatible clients (OpenAI, Gemini, Groq, Ollama, Local, vLLM, OpenRouter, DeepSeek, etc.)
     preset = PROVIDER_PRESETS.get(provider, {})
@@ -291,4 +389,4 @@ def build_llm_client(settings: Settings, usage_callback: UsageCallback | None = 
             "  - Tests/Mock:   export LLM_PROVIDER=fake"
         )
 
-    return OpenAICompatibleLLMClient(settings, usage_callback)
+    return OpenAICompatibleLLMClient(settings, usage_callback, rate_limiter=limiter)

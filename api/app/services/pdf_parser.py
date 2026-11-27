@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -127,6 +128,8 @@ def _build_page(
 
 
 def _extract_page_tables(page: fitz.Page, page_number: int) -> tuple[list[fitz.Rect], list[ParsedSegment]]:
+    if not page.get_drawings():
+        return [], []
     try:
         finder = page.find_tables()
     except Exception:
@@ -239,6 +242,9 @@ def parse_pdf(data: bytes, max_pages: int = 500) -> ParsedDocument:
         document_text = "".join(global_parts)
         segmenter = pysbd.Segmenter(language="en", clean=False, char_span=True)
         sentence_spans = segmenter.segment(document_text)
+        all_words = [word for page in page_data for word in page.words]
+        word_starts = [word.start for word in all_words]
+        word_ends = [word.end for word in all_words]
         segments = []
 
         for span in sentence_spans:
@@ -249,7 +255,9 @@ def parse_pdf(data: bytes, max_pages: int = 500) -> ParsedDocument:
                 end -= 1
             if start == end:
                 continue
-            selected = [word for page in page_data for word in page.words if word.start < end and word.end > start]
+            lo = bisect_right(word_ends, start)
+            hi = bisect_left(word_starts, end, lo)
+            selected = all_words[lo:hi]
             if not selected:
                 continue
 

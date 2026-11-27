@@ -265,3 +265,64 @@ def test_anthropic_complete_json_success() -> None:
     assert recorded_usage[0].input_tokens == 300
     assert recorded_usage[0].output_tokens == 40
 
+
+def test_openai_compatible_retries_429_and_5xx_using_server_delay() -> None:
+    settings = Settings(_env_file=None, llm_provider="openai", llm_api_key="sk-mock")
+    err_429 = HTTPError(
+        url="https://api.openai.com/v1/chat/completions",
+        code=429,
+        msg="Too Many Requests",
+        hdrs={},  # type: ignore[arg-type]
+        fp=BytesIO(b'{"error":{"message":"Rate limit reached. Please try again in 6.6s."}}'),
+    )
+    err_503 = HTTPError(
+        url="https://api.openai.com/v1/chat/completions",
+        code=503,
+        msg="Service Unavailable",
+        hdrs={"Retry-After": "2"},  # type: ignore[arg-type]
+        fp=BytesIO(b"busy"),
+    )
+    ok_body = json.dumps({"choices": [{"message": {"content": '{"name": "Recovered", "count": 5}'}}], "usage": {"prompt_tokens": 10, "completion_tokens": 5}}).encode()
+    ok_ctx = MagicMock()
+    ok_ctx.__enter__.return_value.read.return_value = ok_body
+
+    sleeps: list[float] = []
+    with (
+        patch("app.services.llm.urlopen", side_effect=[err_429, err_503, ok_ctx]),
+        patch("app.services.llm.time.sleep", side_effect=sleeps.append),
+    ):
+        result = OpenAICompatibleLLMClient(settings).complete_json("sys", "prompt", DummySchema, max_tokens=200)
+
+    assert result.name == "Recovered"
+    assert result.count == 5
+    assert len(sleeps) == 2
+    assert sleeps[0] == pytest.approx(6.7, abs=0.05)
+    assert sleeps[1] == pytest.approx(2.1, abs=0.05)
+
+
+def test_output_token_rate_limiter_paces_calls() -> None:
+    from app.services.llm import OutputTokenRateLimiter
+
+    limiter = OutputTokenRateLimiter(100)
+    sleeps: list[float] = []
+    now = [100.0]
+
+    def fake_monotonic() -> float:
+        return now[0]
+
+    def fake_sleep(dt: float) -> None:
+        sleeps.append(dt)
+        now[0] += dt
+
+    with (
+        patch("app.services.llm.time.monotonic", side_effect=fake_monotonic),
+        patch("app.services.llm.time.sleep", side_effect=fake_sleep),
+    ):
+        limiter.acquire(80)
+        limiter.record(80)
+        limiter.acquire(50)
+
+    assert len(sleeps) == 1
+    assert sleeps[0] >= 60.0
+
+

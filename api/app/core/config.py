@@ -128,7 +128,8 @@ class Settings(BaseSettings):
     llm_input_usd_per_million: Decimal = Decimal("0")
     llm_output_usd_per_million: Decimal = Decimal("0")
     llm_max_cost_per_audit_usd: Decimal = Decimal("0.50")
-    llm_max_output_tokens: int = 1200
+    llm_max_output_tokens: int = 800
+    llm_max_output_tokens_per_min: int | None = None
     llm_timeout_seconds: int = 90
     semantic_top_k: int = 5
     semantic_similarity_threshold: float = 0.70

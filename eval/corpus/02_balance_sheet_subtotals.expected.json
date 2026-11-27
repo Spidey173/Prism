@@ -1,0 +1,24 @@
+{
+  "document": "02_balance_sheet_subtotals.pdf",
+  "is_clean": false,
+  "notes": "Multi-subtotal table (one wrong, one clean decoy) + cross-page metric conflict + different-period decoy.",
+  "expected_issues": [
+    {
+      "type": "sum_mismatch",
+      "page": 1,
+      "pages": [
+        1
+      ],
+      "snippet": "280"
+    },
+    {
+      "type": "same_metric_conflict",
+      "page": 1,
+      "pages": [
+        1,
+        2
+      ],
+      "snippet": "$42.5M"
+    }
+  ]
+}

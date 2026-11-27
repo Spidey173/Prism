@@ -31,7 +31,7 @@ def upload_document(
         response.status_code = 200
     else:
         response.status_code = 202
-        background_tasks.add_task(process_document, result.id)
+        background_tasks.add_task(process_document, result.id, audit_run_id=result.audit_run_id)
     return result
 
 

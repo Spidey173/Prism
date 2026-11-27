@@ -16,7 +16,7 @@ from app.models.audit import AuditRun, Issue, IssueEvidence, Page, SemanticVerdi
 from app.schemas.semantic import SemanticJudgmentBatch, SemanticPairInput
 from app.services.cost_control import AuditCostLimitReached
 from app.services.fact_extraction import budgeted_client
-from app.services.llm import LLMClient
+from app.services.llm import LLMClient, OutputTokenRateLimiter
 from app.services.semantic_candidates import CandidateClaim, CandidatePair, generate_candidate_pairs, is_claim_like
 
 logger = structlog.get_logger(__name__)
@@ -40,7 +40,7 @@ def _delimit(payload: dict[str, Any]) -> str:
     return _PREFIX + encoded + _SUFFIX
 
 
-def judge_batch(llm_client: LLMClient, pairs: list[CandidatePair]) -> SemanticJudgmentBatch:
+def judge_batch(llm_client: LLMClient, pairs: list[CandidatePair], max_tokens: int = 450) -> SemanticJudgmentBatch:
     pair_inputs = [
         SemanticPairInput(
             pair_hash=_pair_hash(pair),
@@ -54,7 +54,7 @@ def judge_batch(llm_client: LLMClient, pairs: list[CandidatePair]) -> SemanticJu
         for pair in pairs
     ]
     prompt = _delimit({"pairs": pair_inputs})
-    return llm_client.complete_json(_SYSTEM, prompt, SemanticJudgmentBatch)
+    return llm_client.complete_json(_SYSTEM, prompt, SemanticJudgmentBatch, max_tokens=max_tokens)
 
 
 def _claim(chunk: TextChunk, page_number: int) -> CandidateClaim:
@@ -215,6 +215,7 @@ def run_semantic_audit(
     document_id: UUID,
     settings: Settings,
     llm_client: LLMClient | None = None,
+    rate_limiter: OutputTokenRateLimiter | None = None,
 ) -> int:
     previous = select(Issue.id).where(Issue.audit_run_id == run.id, Issue.detector == "llm_pair")
     db.execute(delete(IssueEvidence).where(IssueEvidence.issue_id.in_(previous)))
@@ -229,7 +230,7 @@ def run_semantic_audit(
     cached = _cache_rows(db, hashes)
     results: dict[str, dict[str, Any]] = {pair_hash: _record_from_cache(row) for pair_hash, row in cached.items()}
     uncached_pairs = [pair for pair in pairs if _pair_hash(pair) not in cached]
-    client = llm_client or budgeted_client(db, run, settings)
+    client = llm_client or budgeted_client(db, run, settings, rate_limiter=rate_limiter)
     cost_limited = False
     for offset in range(0, len(uncached_pairs), _BATCH_SIZE):
         batch = uncached_pairs[offset:offset + _BATCH_SIZE]
@@ -239,6 +240,11 @@ def run_semantic_audit(
             cost_limited = True
             logger.warning("audit_llm_cost_limit_reached", document_id=str(document_id), stage="semantic")
             break
+        except Exception as exc:
+            run.skipped_calls = (run.skipped_calls or 0) + 1
+            db.commit()
+            logger.warning("semantic_batch_skipped", document_id=str(document_id), offset=offset, error=str(exc))
+            continue
         cache = _persist_judgment_cache(db, response.judgments)
         for judgment in response.judgments:
             row = cache.get(judgment.pair_hash)

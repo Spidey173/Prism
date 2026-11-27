@@ -1,0 +1,6 @@
+{
+  "document": "09_clean_service_agreement.pdf",
+  "is_clean": true,
+  "notes": "Clean agreement with valid dates and non-contradictory exception clauses.",
+  "expected_issues": []
+}

@@ -1,0 +1,16 @@
+{
+  "document": "05_cross_page_metrics.pdf",
+  "is_clean": false,
+  "notes": "Cross-page conflict on Q3 2025 active users, plus Q2 2025 period decoy and matching churn rate decoy.",
+  "expected_issues": [
+    {
+      "type": "same_metric_conflict",
+      "page": 1,
+      "pages": [
+        1,
+        2
+      ],
+      "snippet": "18,500"
+    }
+  ]
+}

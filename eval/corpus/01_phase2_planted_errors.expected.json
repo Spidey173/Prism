@@ -1,0 +1,57 @@
+{
+  "document": "01_phase2_planted_errors.pdf",
+  "is_clean": false,
+  "notes": "Reused samples/phase2_planted_errors.pdf with 5 planted error types and 2 semantic near-miss decoys.",
+  "expected_issues": [
+    {
+      "type": "same_metric_conflict",
+      "page": 1,
+      "pages": [
+        1
+      ],
+      "snippet": "$1.5M"
+    },
+    {
+      "type": "percent_mismatch",
+      "page": 1,
+      "pages": [
+        1
+      ],
+      "snippet": "30%"
+    },
+    {
+      "type": "date_order",
+      "page": 1,
+      "pages": [
+        1
+      ],
+      "snippet": "April 30, 2025"
+    },
+    {
+      "type": "sum_mismatch",
+      "page": 2,
+      "pages": [
+        2
+      ],
+      "snippet": "100"
+    },
+    {
+      "type": "semantic_contradiction",
+      "page": 3,
+      "pages": [
+        3,
+        4
+      ],
+      "snippet": "renewed"
+    },
+    {
+      "type": "semantic_contradiction",
+      "page": 3,
+      "pages": [
+        3,
+        4
+      ],
+      "snippet": "notice"
+    }
+  ]
+}

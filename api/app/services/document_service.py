@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import structlog
 import time
 import uuid
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from fastapi import HTTPException, UploadFile, status
 from sqlalchemy import delete, func, update
@@ -23,10 +26,35 @@ from app.services.llm import LLMClient
 logger = structlog.get_logger(__name__)
 
 
-def _response_for_existing(db: Session, document: Document) -> DocumentCreated:
+@lru_cache(maxsize=2)
+def _get_embedding_model(model_name: str) -> Any:
+    from fastembed import TextEmbedding
+
+    threads = min(2, os.cpu_count() or 2)
+    try:
+        return TextEmbedding(model_name=model_name, threads=threads, local_files_only=True)
+    except Exception:
+        return TextEmbedding(model_name=model_name, threads=threads)
+
+
+def _response_for_existing(db: Session, document: Document, data: bytes) -> DocumentCreated:
     run = latest_run(db, document.id)
-    if run is None:
-        raise HTTPException(status_code=500, detail="Document has no audit run.")
+    if run is None or (run.status or "").lower() == "failed":
+        stored_path = Path(document.storage_path)
+        if not stored_path.is_file():
+            stored_path.parent.mkdir(parents=True, exist_ok=True)
+            stored_path.write_bytes(data)
+        new_run = AuditRun(id=uuid.uuid4(), document_id=document.id, status="queued", stage="parsing", progress=0)
+        db.add(new_run)
+        db.commit()
+        db.refresh(new_run)
+        return DocumentCreated(
+            id=document.id,
+            audit_run_id=new_run.id,
+            deduplicated=False,
+            status=new_run.status,
+            error=None,
+        )
     return DocumentCreated(
         id=document.id,
         audit_run_id=run.id,
@@ -49,7 +77,7 @@ def create_upload(db: Session, upload: UploadFile, data: bytes) -> DocumentCreat
     content_hash = hashlib.sha256(data).hexdigest()
     existing = find_by_hash(db, content_hash)
     if existing is not None:
-        return _response_for_existing(db, existing)
+        return _response_for_existing(db, existing, data)
 
     upload_dir = Path(settings.upload_dir).expanduser().resolve()
     upload_dir.mkdir(parents=True, exist_ok=True)
@@ -74,7 +102,7 @@ def create_upload(db: Session, upload: UploadFile, data: bytes) -> DocumentCreat
         stored_path.unlink(missing_ok=True)
         duplicate = find_by_hash(db, content_hash)
         if duplicate is not None:
-            return _response_for_existing(db, duplicate)
+            return _response_for_existing(db, duplicate, data)
         raise
     db.refresh(run)
     return DocumentCreated(
@@ -86,13 +114,17 @@ def create_upload(db: Session, upload: UploadFile, data: bytes) -> DocumentCreat
     )
 
 
-def process_document(document_id: uuid.UUID, llm_client: LLMClient | None = None) -> None:
+def process_document(
+    document_id: uuid.UUID,
+    llm_client: LLMClient | None = None,
+    audit_run_id: uuid.UUID | None = None,
+) -> None:
     started = time.perf_counter()
     db = SessionLocal()
     run: AuditRun | None = None
     try:
         document = get_document(db, document_id)
-        run = latest_run(db, document_id)
+        run = db.get(AuditRun, audit_run_id) if audit_run_id is not None else latest_run(db, document_id)
         if document is None or run is None:
             return
         if run.status in {"done", "failed"}:
@@ -101,10 +133,13 @@ def process_document(document_id: uuid.UUID, llm_client: LLMClient | None = None
         run.status = "running"
         run.stage = "parsing"
         run.progress = 5
+        run.skipped_calls = 0
         run.started_at = run.started_at or datetime.now(timezone.utc)
         run.stage_timings = {}
         db.commit()
 
+        stage_timings: dict[str, Any] = {}
+        stage_started = time.perf_counter()
         pdf_bytes = Path(document.storage_path).read_bytes()
         parsed = parse_pdf(pdf_bytes, max_pages=get_settings().max_pdf_pages)
         db.execute(delete(TextChunk).where(TextChunk.document_id == document_id))
@@ -122,18 +157,37 @@ def process_document(document_id: uuid.UUID, llm_client: LLMClient | None = None
         db.add_all(page_models)
         db.flush()
         page_ids = {page.page_number: page.id for page in page_models}
+        parsing_seconds = round(time.perf_counter() - stage_started, 3)
+        stage_timings["parsing_seconds"] = parsing_seconds
+        logger.info(
+            "audit_stage_completed",
+            document_id=str(document_id),
+            audit_run_id=str(run.id),
+            stage="parsing",
+            duration_seconds=parsing_seconds,
+            pages=len(parsed.pages),
+            segments=len(parsed.segments),
+        )
+
+        stage_started = time.perf_counter()
         run.stage = "embedding"
         run.progress = 35
+        run.stage_timings = {**run.stage_timings, **stage_timings}
         db.commit()
-        from fastembed import TextEmbedding
 
-        model = TextEmbedding(model_name=get_settings().fastembed_model)
-        embeddings = list(model.embed([segment.text for segment in parsed.segments]))
+        model = _get_embedding_model(get_settings().fastembed_model)
+        texts = [segment.text for segment in parsed.segments]
+        order = sorted(range(len(texts)), key=lambda index: len(texts[index]))
+        ordered_embeddings = list(model.embed([texts[index] for index in order], batch_size=32))
+        embeddings: list[Any] = [None] * len(texts)
+        for position, original_index in enumerate(order):
+            embeddings[original_index] = ordered_embeddings[position]
         chunk_counts: dict[int, int] = {}
         chunks: list[TextChunk] = []
         for segment, embedding in zip(parsed.segments, embeddings, strict=True):
             page_index = chunk_counts.get(segment.page_number, 0)
             chunk_counts[segment.page_number] = page_index + 1
+            vector = embedding.tolist() if hasattr(embedding, "tolist") else [float(value) for value in embedding]
             chunks.append(
                 TextChunk(
                     document_id=document_id,
@@ -147,27 +201,53 @@ def process_document(document_id: uuid.UUID, llm_client: LLMClient | None = None
                     table_cells=segment.table_cells,
                     table_bbox=segment.table_bbox,
                     header_row=segment.header_row,
-                    embedding=[float(value) for value in embedding],
+                    embedding=vector,
                 )
             )
         db.add_all(chunks)
+        embedding_seconds = round(time.perf_counter() - stage_started, 3)
+        stage_timings["embedding_seconds"] = embedding_seconds
+        stage_timings["ingestion_seconds"] = round(parsing_seconds + embedding_seconds, 3)
+        run.stage_timings = {**run.stage_timings, **stage_timings}
         db.commit()
+        logger.info(
+            "audit_stage_completed",
+            document_id=str(document_id),
+            audit_run_id=str(run.id),
+            stage="embedding",
+            duration_seconds=embedding_seconds,
+            chunks=len(chunks),
+        )
 
-        stage_timings: dict[str, float] = {"ingestion_seconds": round(time.perf_counter() - started, 3)}
         stage_started = time.perf_counter()
         run.stage = "extracting"
         run.progress = 55
         db.commit()
         from app.services.fact_extraction import extract_facts
+        from app.services.llm import OutputTokenRateLimiter
 
         settings = get_settings()
+        rate_limiter = (
+            OutputTokenRateLimiter(settings.llm_max_output_tokens_per_min)
+            if settings.llm_max_output_tokens_per_min and settings.llm_max_output_tokens_per_min > 0
+            else None
+        )
         shared_client = None
         if llm_client is not None:
             from app.services.fact_extraction import budgeted_client
 
-            shared_client = budgeted_client(db, run, settings, llm_client)
-        extract_facts(db, run, document_id, settings, llm_client=shared_client)
-        stage_timings["fact_extraction_seconds"] = round(time.perf_counter() - stage_started, 3)
+            shared_client = budgeted_client(db, run, settings, llm_client, rate_limiter=rate_limiter)
+        extract_facts(db, run, document_id, settings, llm_client=shared_client, rate_limiter=rate_limiter)
+        fact_extraction_seconds = round(time.perf_counter() - stage_started, 3)
+        stage_timings["fact_extraction_seconds"] = fact_extraction_seconds
+        run.stage_timings = {**run.stage_timings, **stage_timings}
+        logger.info(
+            "audit_stage_completed",
+            document_id=str(document_id),
+            audit_run_id=str(run.id),
+            stage="extracting",
+            duration_seconds=fact_extraction_seconds,
+        )
 
         stage_started = time.perf_counter()
         run.stage = "checking"
@@ -176,7 +256,16 @@ def process_document(document_id: uuid.UUID, llm_client: LLMClient | None = None
         from app.services.checks.runner import run_deterministic_checks
 
         run_deterministic_checks(db, run, document_id)
-        stage_timings["deterministic_checks_seconds"] = round(time.perf_counter() - stage_started, 3)
+        deterministic_checks_seconds = round(time.perf_counter() - stage_started, 3)
+        stage_timings["deterministic_checks_seconds"] = deterministic_checks_seconds
+        run.stage_timings = {**run.stage_timings, **stage_timings}
+        logger.info(
+            "audit_stage_completed",
+            document_id=str(document_id),
+            audit_run_id=str(run.id),
+            stage="checking",
+            duration_seconds=deterministic_checks_seconds,
+        )
 
         stage_started = time.perf_counter()
         run.stage = "semantic"
@@ -184,8 +273,16 @@ def process_document(document_id: uuid.UUID, llm_client: LLMClient | None = None
         db.commit()
         from app.services.semantic_audit import run_semantic_audit
 
-        run_semantic_audit(db, run, document_id, settings, llm_client=shared_client)
-        stage_timings["semantic_check_seconds"] = round(time.perf_counter() - stage_started, 3)
+        run_semantic_audit(db, run, document_id, settings, llm_client=shared_client, rate_limiter=rate_limiter)
+        semantic_check_seconds = round(time.perf_counter() - stage_started, 3)
+        stage_timings["semantic_check_seconds"] = semantic_check_seconds
+        logger.info(
+            "audit_stage_completed",
+            document_id=str(document_id),
+            audit_run_id=str(run.id),
+            stage="semantic",
+            duration_seconds=semantic_check_seconds,
+        )
 
         run.stage = "done"
         run.progress = 100
@@ -193,19 +290,35 @@ def process_document(document_id: uuid.UUID, llm_client: LLMClient | None = None
         run.finished_at = datetime.now(timezone.utc)
         run.stage_timings = {**run.stage_timings, **stage_timings}
         db.commit()
-        logger.info("document_audit_completed", document_id=str(document_id), chunks=len(chunks), timings=stage_timings)
+        stage_keys = (
+            "parsing_seconds",
+            "embedding_seconds",
+            "fact_extraction_seconds",
+            "deterministic_checks_seconds",
+            "semantic_check_seconds",
+        )
+        slowest_stage = max(stage_keys, key=lambda key: float(stage_timings.get(key, 0.0)))
+        logger.info(
+            "document_audit_completed",
+            document_id=str(document_id),
+            audit_run_id=str(run.id),
+            chunks=len(chunks),
+            total_seconds=round(time.perf_counter() - started, 3),
+            slowest_stage=slowest_stage,
+            timings=stage_timings,
+        )
     except ScannedPdfError as exc:
-        _mark_failed(db, document_id, str(exc))
+        _mark_failed(db, document_id, str(exc), run_id=run.id if run is not None else None)
     except Exception as exc:
         logger.exception("document_ingestion_failed", document_id=str(document_id))
-        _mark_failed(db, document_id, str(exc))
+        _mark_failed(db, document_id, str(exc), run_id=run.id if run is not None else None)
     finally:
         db.close()
 
 
-def _mark_failed(db: Session, document_id: uuid.UUID, reason: str) -> None:
+def _mark_failed(db: Session, document_id: uuid.UUID, reason: str, run_id: uuid.UUID | None = None) -> None:
     db.rollback()
-    run = latest_run(db, document_id)
+    run = db.get(AuditRun, run_id) if run_id is not None else latest_run(db, document_id)
     if run is None:
         return
     run.status = "failed"
@@ -243,6 +356,7 @@ def read_status(db: Session, document_id: uuid.UUID) -> AuditStatus:
         status=run.status,
         stage=run.stage,
         progress=run.progress,
+        skipped_calls=run.skipped_calls,
         error=run.error,
     )
 
@@ -252,7 +366,7 @@ def read_page_annotations(db: Session, document_id: uuid.UUID, page_number: int)
     if page is None:
         raise HTTPException(status_code=404, detail="Page not found or document is not parsed yet.")
     chunks = chunks_for_page(db, page.id)
-    return PageAnnotations(
+    payload = PageAnnotations(
         document_id=document_id,
         page_number=page.page_number,
         width=page.width,
@@ -273,6 +387,15 @@ def read_page_annotations(db: Session, document_id: uuid.UUID, page_number: int)
             for chunk in chunks
         ],
     )
+    response_bytes = len(payload.model_dump_json().encode("utf-8"))
+    logger.info(
+        "page_annotations_served",
+        document_id=str(document_id),
+        page_number=page_number,
+        chunks=len(payload.chunks),
+        response_bytes=response_bytes,
+    )
+    return payload
 
 
 def document_file_path(db: Session, document_id: uuid.UUID) -> tuple[Path, str]:

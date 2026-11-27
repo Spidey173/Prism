@@ -22,10 +22,14 @@ class BudgetedLLMClient:
         self.settings = settings
         self.current_cost = current_cost
 
-    def complete_json(self, system: str, prompt: str, schema: type[T]) -> T:
+    def complete_json(self, system: str, prompt: str, schema: type[T], max_tokens: int | None = None) -> T:
         schema_bytes = len(str(schema.model_json_schema()).encode("utf-8"))
         input_token_ceiling = len(system.encode("utf-8")) + len(prompt.encode("utf-8")) + schema_bytes + 512
-        output_token_ceiling = self.settings.llm_max_output_tokens
+        output_token_ceiling = (
+            min(max_tokens, self.settings.llm_max_output_tokens)
+            if max_tokens is not None
+            else self.settings.llm_max_output_tokens
+        )
         estimated_cost = (
             Decimal(input_token_ceiling) * self.settings.llm_input_usd_per_million
             + Decimal(output_token_ceiling) * self.settings.llm_output_usd_per_million
@@ -36,4 +40,4 @@ class BudgetedLLMClient:
             raise AuditCostLimitReached(
                 f"The estimated next LLM call would exceed the ${self.settings.llm_max_cost_per_audit_usd} audit limit."
             )
-        return self.client.complete_json(system, prompt, schema)
+        return self.client.complete_json(system, prompt, schema, max_tokens=max_tokens)

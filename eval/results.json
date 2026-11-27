@@ -1,0 +1,311 @@
+{
+  "mode": "fake_llm",
+  "documents": 10,
+  "clean_documents": 3,
+  "deterministic_overall": {
+    "tp": 11,
+    "fp": 0,
+    "fn": 1,
+    "precision": 1.0,
+    "recall": 0.917,
+    "f1": 0.957,
+    "fp_per_clean_doc": 0.0,
+    "clean_fps": 0,
+    "tokens_used": 0,
+    "estimated_cost_usd": 0.0,
+    "audit_seconds": 0.583
+  },
+  "semantic_overall": {
+    "tp": 3,
+    "fp": 0,
+    "fn": 2,
+    "precision": 1.0,
+    "recall": 0.6,
+    "f1": 0.75,
+    "fp_per_clean_doc": 0.0,
+    "clean_fps": 0,
+    "tokens_used": 0,
+    "estimated_cost_usd": 0.0,
+    "audit_seconds": 0.583
+  },
+  "overall": {
+    "tp": 14,
+    "fp": 0,
+    "fn": 3,
+    "precision": 1.0,
+    "recall": 0.824,
+    "f1": 0.903,
+    "fp_per_clean_doc": 0.0,
+    "clean_fps": 0,
+    "tokens_used": 0,
+    "estimated_cost_usd": 0.0,
+    "audit_seconds": 0.583
+  },
+  "by_detector": {
+    "same_metric_conflict": {
+      "tp": 3,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "fp_per_clean_doc": 0.0,
+      "clean_fps": 0,
+      "tokens_used": 0,
+      "estimated_cost_usd": 0.0,
+      "audit_seconds": 0.0
+    },
+    "sum_mismatch": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 1,
+      "precision": 1.0,
+      "recall": 0.667,
+      "f1": 0.8,
+      "fp_per_clean_doc": 0.0,
+      "clean_fps": 0,
+      "tokens_used": 0,
+      "estimated_cost_usd": 0.0,
+      "audit_seconds": 0.0
+    },
+    "percent_mismatch": {
+      "tp": 3,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "fp_per_clean_doc": 0.0,
+      "clean_fps": 0,
+      "tokens_used": 0,
+      "estimated_cost_usd": 0.0,
+      "audit_seconds": 0.0
+    },
+    "date_order": {
+      "tp": 3,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "fp_per_clean_doc": 0.0,
+      "clean_fps": 0,
+      "tokens_used": 0,
+      "estimated_cost_usd": 0.0,
+      "audit_seconds": 0.0
+    },
+    "semantic_contradiction": {
+      "tp": 3,
+      "fp": 0,
+      "fn": 2,
+      "precision": 1.0,
+      "recall": 0.6,
+      "f1": 0.75,
+      "fp_per_clean_doc": 0.0,
+      "clean_fps": 0,
+      "tokens_used": 0,
+      "estimated_cost_usd": 0.0,
+      "audit_seconds": 0.0
+    }
+  },
+  "per_document": [
+    {
+      "document": "01_phase2_planted_errors.pdf",
+      "is_clean": false,
+      "audit_seconds": 0.111,
+      "deterministic": {
+        "tp": 4,
+        "fp": 0,
+        "fn": 0,
+        "missed": []
+      },
+      "semantic": {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "missed": []
+      }
+    },
+    {
+      "document": "02_balance_sheet_subtotals.pdf",
+      "is_clean": false,
+      "audit_seconds": 0.073,
+      "deterministic": {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "missed": []
+      },
+      "semantic": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "missed": []
+      }
+    },
+    {
+      "document": "03_growth_metrics.pdf",
+      "is_clean": false,
+      "audit_seconds": 0.037,
+      "deterministic": {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "missed": []
+      },
+      "semantic": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "missed": []
+      }
+    },
+    {
+      "document": "04_project_schedule.pdf",
+      "is_clean": false,
+      "audit_seconds": 0.029,
+      "deterministic": {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "missed": []
+      },
+      "semantic": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "missed": []
+      }
+    },
+    {
+      "document": "05_cross_page_metrics.pdf",
+      "is_clean": false,
+      "audit_seconds": 0.042,
+      "deterministic": {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "missed": []
+      },
+      "semantic": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "missed": []
+      }
+    },
+    {
+      "document": "06_policy_contradictions.pdf",
+      "is_clean": false,
+      "audit_seconds": 0.065,
+      "deterministic": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "missed": []
+      },
+      "semantic": {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "missed": [
+          {
+            "type": "semantic_contradiction",
+            "page": 1,
+            "pages": [
+              1,
+              2
+            ],
+            "snippet": "production databases"
+          }
+        ]
+      }
+    },
+    {
+      "document": "07_borderless_and_edge_cases.pdf",
+      "is_clean": false,
+      "audit_seconds": 0.077,
+      "deterministic": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "missed": [
+          {
+            "type": "sum_mismatch",
+            "page": 1,
+            "pages": [
+              1
+            ],
+            "snippet": "90"
+          }
+        ]
+      },
+      "semantic": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "missed": [
+          {
+            "type": "semantic_contradiction",
+            "page": 1,
+            "pages": [
+              1
+            ],
+            "snippet": "refunds"
+          }
+        ]
+      }
+    },
+    {
+      "document": "08_clean_quarterly_report.pdf",
+      "is_clean": true,
+      "audit_seconds": 0.064,
+      "deterministic": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "missed": []
+      },
+      "semantic": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "missed": []
+      }
+    },
+    {
+      "document": "09_clean_service_agreement.pdf",
+      "is_clean": true,
+      "audit_seconds": 0.037,
+      "deterministic": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "missed": []
+      },
+      "semantic": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "missed": []
+      }
+    },
+    {
+      "document": "10_clean_operations_summary.pdf",
+      "is_clean": true,
+      "audit_seconds": 0.048,
+      "deterministic": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "missed": []
+      },
+      "semantic": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "missed": []
+      }
+    }
+  ]
+}

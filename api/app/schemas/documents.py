@@ -17,6 +17,7 @@ class AuditStatus(BaseModel):
     status: str
     stage: str
     progress: int
+    skipped_calls: int = 0
     error: str | None = None
 
 

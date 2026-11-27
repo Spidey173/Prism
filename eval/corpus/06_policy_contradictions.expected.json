@@ -1,0 +1,25 @@
+{
+  "document": "06_policy_contradictions.pdf",
+  "is_clean": false,
+  "notes": "Two cross-page semantic contradictions and two near-miss policy exceptions (employees vs contractors; public vs internal).",
+  "expected_issues": [
+    {
+      "type": "semantic_contradiction",
+      "page": 1,
+      "pages": [
+        1,
+        2
+      ],
+      "snippet": "production databases"
+    },
+    {
+      "type": "semantic_contradiction",
+      "page": 1,
+      "pages": [
+        1,
+        2
+      ],
+      "snippet": "critical"
+    }
+  ]
+}

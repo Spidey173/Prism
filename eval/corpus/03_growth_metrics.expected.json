@@ -1,0 +1,23 @@
+{
+  "document": "03_growth_metrics.pdf",
+  "is_clean": false,
+  "notes": "Prose and table percentage mismatches alongside valid percentage decoys.",
+  "expected_issues": [
+    {
+      "type": "percent_mismatch",
+      "page": 1,
+      "pages": [
+        1
+      ],
+      "snippet": "40%"
+    },
+    {
+      "type": "percent_mismatch",
+      "page": 2,
+      "pages": [
+        2
+      ],
+      "snippet": "10%"
+    }
+  ]
+}

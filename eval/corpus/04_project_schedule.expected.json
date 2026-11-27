@@ -1,0 +1,23 @@
+{
+  "document": "04_project_schedule.pdf",
+  "is_clean": false,
+  "notes": "Two reversed start/end date pairs (named month and ISO formats) plus one valid timeline decoy.",
+  "expected_issues": [
+    {
+      "type": "date_order",
+      "page": 1,
+      "pages": [
+        1
+      ],
+      "snippet": "May 20, 2025"
+    },
+    {
+      "type": "date_order",
+      "page": 2,
+      "pages": [
+        2
+      ],
+      "snippet": "2026-02-15"
+    }
+  ]
+}

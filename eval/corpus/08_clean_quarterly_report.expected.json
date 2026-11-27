@@ -1,0 +1,6 @@
+{
+  "document": "08_clean_quarterly_report.pdf",
+  "is_clean": true,
+  "notes": "Clean report with consistent cross-page metrics, valid table sum, valid growth percentage, and valid dates.",
+  "expected_issues": []
+}
