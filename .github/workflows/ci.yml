@@ -37,7 +37,7 @@ jobs:
           DATABASE_URL: sqlite:///:memory:
         run: |
           cd api
-          pytest api/tests/test_checks api/tests/test_value_normalization.py api/tests/test_semantic_candidates.py api/tests/test_llm.py -v
+          pytest tests/test_checks tests/test_value_normalization.py tests/test_semantic_candidates.py tests/test_llm.py tests/test_retry_and_skip.py -v
 
   test-web:
     name: Build & Verify Web UI
