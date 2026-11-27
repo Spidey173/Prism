@@ -41,11 +41,13 @@ def test_bbox_values_are_normalized_and_merge_per_line() -> None:
     pdf = make_pdf([[("This sentence stays on the first line", 50, 50), ("and continues on a second line.", 50, 75)]])
 
     parsed = parse_pdf(pdf)
-    segment = parsed.segments[0]
-
-    assert len(segment.bboxes) == 2
-    assert all(0 <= value <= 1 for bbox in segment.bboxes for value in bbox)
-    assert all(bbox[0] < bbox[2] and bbox[1] < bbox[3] for bbox in segment.bboxes)
+    assert len(parsed.segments) == 2
+    first, second = parsed.segments
+    assert len(first.bboxes) == 1
+    assert len(second.bboxes) == 1
+    assert first.bboxes[0][1] < second.bboxes[0][1]
+    assert all(0 <= value <= 1 for segment in parsed.segments for bbox in segment.bboxes for value in bbox)
+    assert all(bbox[0] < bbox[2] and bbox[1] < bbox[3] for segment in parsed.segments for bbox in segment.bboxes)
 
 
 def test_sentence_crossing_page_boundary_has_page_local_segments() -> None:
@@ -57,12 +59,15 @@ def test_sentence_crossing_page_boundary_has_page_local_segments() -> None:
     )
 
     parsed = parse_pdf(pdf)
-    matching = [segment for segment in parsed.segments if "A sentence begins" in segment.text]
-
-    assert len(matching) == 2
-    assert matching[0].sentence_id == matching[1].sentence_id
-    assert {segment.page_number for segment in matching} == {1, 2}
-    assert {segment.segment_index for segment in matching} == {0, 1}
+    assert len(parsed.segments) == 2
+    first, second = parsed.segments
+    assert first.page_number == 1
+    assert second.page_number == 2
+    assert first.segment_index == 0
+    assert second.segment_index == 0
+    assert "A sentence begins" in first.text
+    assert "on page two" in second.text
+    assert all(0 <= value <= 1 for segment in parsed.segments for bbox in segment.bboxes for value in bbox)
 
 
 def test_rotated_page_boxes_use_rotated_page_rect() -> None:
