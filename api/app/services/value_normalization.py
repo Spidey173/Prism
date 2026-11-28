@@ -46,7 +46,7 @@ _WORD_NUMBERS = {
     "ninety": 90,
 }
 _SCALE_WORDS = {"thousand": "thousands", "million": "millions", "billion": "billions"}
-_SCALE_SUFFIXES = {"k": "thousands", "m": "millions", "b": "billions"}
+_SCALE_SUFFIXES = {"k": "thousands", "m": "millions", "mm": "millions", "mn": "millions", "b": "billions", "bn": "billions"}
 _RANGE_SPLIT = re.compile(r"\s+(?:to|through)\s+|(?<=[\w)])\s*[–—-]\s*(?=[\w$€£(])", re.IGNORECASE)
 
 
@@ -72,10 +72,7 @@ def _word_number(value: str) -> Decimal | None:
 
 def _scalar(raw: str) -> tuple[Decimal | None, str, str | None]:
     value = raw.strip()
-    negative = value.startswith("(") and value.endswith(")")
-    if negative:
-        value = value[1:-1].strip()
-    percent = "%" in value or "percent" in value.lower()
+    percent = "%" in value or "percent" in value.lower() or bool(re.search(r"\bpct\b", value, re.IGNORECASE))
     currency: str | None = None
     if "$" in value or re.search(r"\bUSD\b", value, re.IGNORECASE):
         currency = "USD"
@@ -84,13 +81,20 @@ def _scalar(raw: str) -> tuple[Decimal | None, str, str | None]:
     elif "£" in value or re.search(r"\bGBP\b", value, re.IGNORECASE):
         currency = "GBP"
 
+    cleaned_for_parens = re.sub(r"^[$€£\s]+", "", value)
+    negative = (value.startswith("(") and value.endswith(")")) or (
+        cleaned_for_parens.startswith("(") and cleaned_for_parens.endswith(")")
+    )
+    if negative:
+        value = cleaned_for_parens[1:-1].strip() if cleaned_for_parens.startswith("(") else value[1:-1].strip()
+
     scale = "units"
-    suffix_match = re.search(r"\b(thousand|million|billion)s?\b|(?<=\d)([kmb])\b", value, re.IGNORECASE)
+    suffix_match = re.search(r"\b(thousand|million|billion)s?\b|(?<=\d)\s*(mm|mn|bn|[kmb])\b", value, re.IGNORECASE)
     if suffix_match:
         scale = _SCALE_WORDS.get((suffix_match.group(1) or "").lower(), _SCALE_SUFFIXES.get((suffix_match.group(2) or "").lower(), "units"))
     cleaned = re.sub(r"[$€£,%]", "", value)
-    cleaned = re.sub(r"\b(?:USD|EUR|GBP|percent|thousands?|millions?|billions?)\b", "", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"(?<=\d)[kmb]\b", "", cleaned, flags=re.IGNORECASE).strip()
+    cleaned = re.sub(r"\b(?:USD|EUR|GBP|percent|pct|thousands?|millions?|billions?)\b", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"(?<=\d)\s*(?:mm|mn|bn|[kmb])\b", "", cleaned, flags=re.IGNORECASE).strip()
     cleaned = cleaned.replace(",", "")
     number: Decimal | None
     try:
@@ -104,6 +108,8 @@ def _scalar(raw: str) -> tuple[Decimal | None, str, str | None]:
 
 def normalize_value(raw_value: str, unit_hint: str | None = None) -> NormalizedValue:
     raw = raw_value.strip()
+    if (unit_hint or "").casefold() == "date":
+        return NormalizedValue(None, None, None, raw, "units", "date")
     parts = _RANGE_SPLIT.split(raw, maxsplit=1)
     if len(parts) == 2:
         lower, scale_low, unit_low = _scalar(parts[0])

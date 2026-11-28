@@ -52,3 +52,52 @@ def test_reports_error_in_specific_subtotal_block() -> None:
     findings = detect_sum_mismatch(grid_facts)
     assert len(findings) == 1
     assert "Total Non-Current Assets" in [e.subject for e in findings[0].evidence]
+
+
+def test_column_header_containing_total_does_not_skip_vertical_sum_check() -> None:
+    table_id = uuid4()
+    grid_facts = [
+        fact("Travel", "Total Cost", "40", chunk_type="table", chunk_id=table_id, table_row=1, table_col=1),
+        fact("Lodging", "Total Cost", "50", chunk_type="table", chunk_id=table_id, table_row=2, table_col=1),
+        fact("Total", "Total Cost", "100", chunk_type="table", chunk_id=table_id, table_row=3, table_col=1),
+    ]
+    findings = detect_sum_mismatch(grid_facts)
+    assert len(findings) == 1
+
+
+def test_valid_grand_total_after_subtotals_is_not_flagged_and_wrong_grand_total_is_flagged() -> None:
+    valid_id = uuid4()
+    valid_grid = [
+        fact("Cash", "Amount", "10", chunk_type="table", chunk_id=valid_id, table_row=1, table_col=1),
+        fact("Receivables", "Amount", "20", chunk_type="table", chunk_id=valid_id, table_row=2, table_col=1),
+        fact("Total Current Assets", "Amount", "30", chunk_type="table", chunk_id=valid_id, table_row=3, table_col=1),
+        fact("Goodwill", "Amount", "40", chunk_type="table", chunk_id=valid_id, table_row=4, table_col=1),
+        fact("Patents", "Amount", "50", chunk_type="table", chunk_id=valid_id, table_row=5, table_col=1),
+        fact("Total Assets", "Amount", "120", chunk_type="table", chunk_id=valid_id, table_row=6, table_col=1),
+    ]
+    assert detect_sum_mismatch(valid_grid) == []
+
+    bad_id = uuid4()
+    bad_grid = [
+        fact("Cash", "Amount", "10", chunk_type="table", chunk_id=bad_id, table_row=1, table_col=1),
+        fact("Receivables", "Amount", "20", chunk_type="table", chunk_id=bad_id, table_row=2, table_col=1),
+        fact("Total Current Assets", "Amount", "30", chunk_type="table", chunk_id=bad_id, table_row=3, table_col=1),
+        fact("Property", "Amount", "40", chunk_type="table", chunk_id=bad_id, table_row=4, table_col=1),
+        fact("Equipment", "Amount", "50", chunk_type="table", chunk_id=bad_id, table_row=5, table_col=1),
+        fact("Total Non-Current Assets", "Amount", "90", chunk_type="table", chunk_id=bad_id, table_row=6, table_col=1),
+        fact("Total Assets", "Amount", "150", chunk_type="table", chunk_id=bad_id, table_row=7, table_col=1),
+    ]
+    findings = detect_sum_mismatch(bad_grid)
+    assert len(findings) == 1
+    assert "Total Assets" in [e.subject for e in findings[0].evidence]
+
+
+def test_ignores_percent_rows_inside_numeric_column() -> None:
+    table_id = uuid4()
+    grid_facts = [
+        fact("Revenue", "Amount", "100", chunk_type="table", chunk_id=table_id, table_row=1, table_col=1, unit="USD"),
+        fact("Services", "Amount", "50", chunk_type="table", chunk_id=table_id, table_row=2, table_col=1, unit="USD"),
+        fact("Margin", "Amount", "30", chunk_type="table", chunk_id=table_id, table_row=3, table_col=1, unit="%"),
+        fact("Total Revenue", "Amount", "150", chunk_type="table", chunk_id=table_id, table_row=4, table_col=1, unit="USD"),
+    ]
+    assert detect_sum_mismatch(grid_facts) == []

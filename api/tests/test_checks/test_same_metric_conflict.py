@@ -17,3 +17,19 @@ def test_ignores_matching_values_and_different_periods() -> None:
         fact("Acme", "revenue", "100.2", period="2024"),
         fact("Acme", "revenue", "120", period="2025"),
     ]) == []
+
+
+def test_ignores_incompatible_units_for_same_metric() -> None:
+    assert detect_same_metric_conflict([
+        fact("Acme", "revenue", "100", period="2025", unit="USD", raw="$100"),
+        fact("Acme", "revenue", "120", page=2, period="2025", unit="EUR", raw="€120"),
+        fact("Acme", "revenue", "15", page=3, period="2025", unit="%", raw="15%"),
+    ]) == []
+
+
+def test_compares_explicit_unit_against_unitless_table_cell() -> None:
+    findings = detect_same_metric_conflict([
+        fact("Acme", "revenue", "100", period="2025", unit="USD", raw="$100"),
+        fact("Acme", "revenue", "120", page=2, period="2025", unit=None, raw="120"),
+    ])
+    assert len(findings) == 1
