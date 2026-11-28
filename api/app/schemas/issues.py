@@ -1,7 +1,7 @@
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class IssueEvidenceView(BaseModel):
@@ -37,7 +37,10 @@ class IssueFeedbackResponse(BaseModel):
 
 class DocumentHealth(BaseModel):
     document_id: UUID
-    score: int
+    score: int | None
     high: int
     med: int
     low: int
+    incomplete: bool = False
+    incomplete_reasons: list[str] = Field(default_factory=list)
+    skipped_calls: int = 0

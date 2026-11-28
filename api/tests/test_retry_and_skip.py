@@ -191,3 +191,137 @@ def test_openai_compatible_does_not_retry_non_transient_401() -> None:
     assert mock_open.call_count == 1
     mock_sleep.assert_not_called()
 
+
+def test_incomplete_audit_withholds_clean_health_score_and_explains_missing_checks() -> None:
+    from app.services import issue_service
+
+    doc_id = uuid4()
+    run = SimpleNamespace(
+        id=uuid4(),
+        status="done",
+        stage="done",
+        progress=100,
+        skipped_calls=3,
+        error=None,
+        stage_timings={
+            "llm_provider": "groq",
+            "extraction_calls_skipped": 2,
+            "extraction_batches_total": 5,
+            "semantic_batches_skipped": 1,
+            "semantic_batches_total": 2,
+        },
+    )
+    db = MagicMock()
+    with (
+        patch.object(document_service, "get_document", return_value=SimpleNamespace(id=doc_id)),
+        patch.object(document_service, "latest_run", return_value=run),
+        patch.object(issue_service, "get_document", return_value=SimpleNamespace(id=doc_id)),
+        patch.object(issue_service, "latest_run", return_value=run),
+        patch.object(issue_service, "list_issues", return_value=[]),
+    ):
+        status_out = document_service.read_status(db, doc_id)
+        health_out = issue_service.read_health(db, doc_id)
+
+    assert status_out.incomplete is True
+    assert len(status_out.incomplete_reasons) == 2
+    assert "fact extraction" in status_out.incomplete_reasons[0].lower()
+    assert "semantic" in status_out.incomplete_reasons[1].lower()
+    assert health_out.score is None
+    assert health_out.incomplete is True
+    assert health_out.skipped_calls == 3
+
+
+def test_mark_interrupted_runs_failed_skips_when_table_missing() -> None:
+    inspector = MagicMock()
+    inspector.has_table.return_value = False
+    with (
+        patch.object(document_service, "inspect", return_value=inspector),
+        patch.object(document_service, "SessionLocal") as mock_session,
+    ):
+        document_service.mark_interrupted_runs_failed()
+
+    inspector.has_table.assert_called_once_with("audit_runs")
+    mock_session.assert_not_called()
+
+
+def test_total_failure_budget_cutoff_and_clean_complete_audit_states() -> None:
+    from app.services import issue_service
+
+    doc_id = uuid4()
+    db = MagicMock()
+
+    # 1. Total failure: every extraction and semantic batch failed -> incomplete=True, score=None
+    total_fail_run = SimpleNamespace(
+        id=uuid4(),
+        status="done",
+        stage="done",
+        progress=100,
+        skipped_calls=5,
+        error=None,
+        stage_timings={
+            "extraction_calls_skipped": 3,
+            "extraction_batches_total": 3,
+            "semantic_batches_skipped": 2,
+            "semantic_batches_total": 2,
+        },
+    )
+    with (
+        patch.object(document_service, "get_document", return_value=SimpleNamespace(id=doc_id)),
+        patch.object(document_service, "latest_run", return_value=total_fail_run),
+        patch.object(issue_service, "get_document", return_value=SimpleNamespace(id=doc_id)),
+        patch.object(issue_service, "latest_run", return_value=total_fail_run),
+        patch.object(issue_service, "list_issues", return_value=[]),
+    ):
+        fail_status = document_service.read_status(db, doc_id)
+        fail_health = issue_service.read_health(db, doc_id)
+    assert fail_status.incomplete is True
+    assert fail_health.score is None
+    assert len(fail_status.incomplete_reasons) == 2
+
+    # 2. Cost budget cutoff -> incomplete=True, score=None, explains cost limit
+    budget_run = SimpleNamespace(
+        id=uuid4(),
+        status="done",
+        stage="done",
+        progress=100,
+        skipped_calls=0,
+        error=None,
+        stage_timings={"llm_cost_limit_reached": True, "semantic_stopped_by_budget": True},
+    )
+    with (
+        patch.object(document_service, "get_document", return_value=SimpleNamespace(id=doc_id)),
+        patch.object(document_service, "latest_run", return_value=budget_run),
+        patch.object(issue_service, "get_document", return_value=SimpleNamespace(id=doc_id)),
+        patch.object(issue_service, "latest_run", return_value=budget_run),
+        patch.object(issue_service, "list_issues", return_value=[]),
+    ):
+        budget_status = document_service.read_status(db, doc_id)
+        budget_health = issue_service.read_health(db, doc_id)
+    assert budget_status.incomplete is True
+    assert budget_health.score is None
+    assert any("cost limit" in reason.lower() for reason in budget_status.incomplete_reasons)
+
+    # 3. Fully completed audit with zero findings -> incomplete=False, score=100
+    clean_run = SimpleNamespace(
+        id=uuid4(),
+        status="done",
+        stage="done",
+        progress=100,
+        skipped_calls=0,
+        error=None,
+        stage_timings={"extraction_calls_skipped": 0, "semantic_batches_skipped": 0},
+    )
+    with (
+        patch.object(document_service, "get_document", return_value=SimpleNamespace(id=doc_id)),
+        patch.object(document_service, "latest_run", return_value=clean_run),
+        patch.object(issue_service, "get_document", return_value=SimpleNamespace(id=doc_id)),
+        patch.object(issue_service, "latest_run", return_value=clean_run),
+        patch.object(issue_service, "list_issues", return_value=[]),
+    ):
+        clean_status = document_service.read_status(db, doc_id)
+        clean_health = issue_service.read_health(db, doc_id)
+    assert clean_status.incomplete is False
+    assert clean_status.incomplete_reasons == []
+    assert clean_health.incomplete is False
+    assert clean_health.score == 100
+

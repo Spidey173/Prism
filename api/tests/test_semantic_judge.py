@@ -48,3 +48,23 @@ def test_cost_cap_stops_before_call() -> None:
     with pytest.raises(AuditCostLimitReached):
         budgeted.complete_json("system", "a" * 100, SemanticJudgmentBatch)
     assert fake.calls == 0
+
+
+def test_ground_conflicting_spans_drops_hallucinated_and_fixes_swapped() -> None:
+    from app.services.semantic_audit import _ground_conflicting_spans
+
+    qa = "The service agreement may be renewed annually after the initial term."
+    qb = "The service agreement cannot be renewed after the initial term."
+
+    assert _ground_conflicting_spans("may be renewed", "cannot be renewed", qa, qb) == (
+        "may be renewed",
+        "cannot be renewed",
+    )
+    assert _ground_conflicting_spans("cannot be renewed", "may be renewed", qa, qb) == (
+        "may be renewed",
+        "cannot be renewed",
+    )
+    assert _ground_conflicting_spans("invented span", "cannot be renewed", qa, qb) == (
+        None,
+        "cannot be renewed",
+    )

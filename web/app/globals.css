@@ -41,6 +41,13 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
 .new-session-link:hover { border-color: var(--red); color: var(--red); }
 .state-dot { width: 7px; height: 7px; border-radius: 50%; background: #b68d44; }
 .state-dot.is-done { background: #47806d; }
+.state-dot.is-warning { background: var(--red); }
+.health-header.is-incomplete strong { color: #87582b; font-size: 16px; }
+.audit-banner { margin-top: 12px; padding: 11px 12px; border: 1px solid var(--line); font-size: 12px; line-height: 1.5; }
+.audit-banner strong { display: block; margin-bottom: 4px; font-size: 12px; }
+.audit-banner p { margin: 0; }
+.audit-banner ul { margin: 6px 0 0; padding-left: 18px; }
+.audit-banner.is-warning { border-color: #d9a89d; background: #fbf1ee; color: #7e2725; }
 .progress-card { width: min(620px, calc(100% - 40px)); margin: 11vh auto 0; padding: clamp(24px, 6vw, 52px); background: var(--paper-white); border: 1px solid var(--line); }
 .progress-card h1 { font-size: clamp(38px, 6vw, 54px); }
 .muted, .empty-note { color: var(--muted); font-size: 13px; line-height: 1.6; }

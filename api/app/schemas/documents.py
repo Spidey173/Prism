@@ -18,6 +18,8 @@ class AuditStatus(BaseModel):
     stage: str
     progress: int
     skipped_calls: int = 0
+    incomplete: bool = False
+    incomplete_reasons: list[str] = Field(default_factory=list)
     error: str | None = None
     sentences_found: int | None = None
     sentences_embedded: int | None = None

@@ -32,13 +32,25 @@ export default function Home() {
       const body = new FormData();
       body.set("file", file);
       const response = await fetch(`${API_URL}/documents`, { method: "POST", body });
-      const payload = await response.json();
+      const raw = await response.text();
+      let payload: Partial<UploadResult> & { detail?: unknown } = {};
+      if (raw) {
+        try {
+          payload = JSON.parse(raw) as Partial<UploadResult> & { detail?: unknown };
+        } catch {
+          payload = {};
+        }
+      }
       if (!response.ok) {
-        const detail = typeof payload.detail === "string" ? payload.detail : "The upload could not be accepted.";
+        const detail = typeof payload.detail === "string"
+          ? payload.detail
+          : `The upload could not be accepted (HTTP ${response.status}).`;
         throw new Error(detail);
       }
-      const result = payload as UploadResult;
-      router.push(`/documents/${result.id}`);
+      if (typeof payload.id !== "string" || !payload.id) {
+        throw new Error("The server returned an unexpected upload response.");
+      }
+      router.push(`/documents/${payload.id}`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not reach the Prism API.");
       setBusy(false);
@@ -60,7 +72,7 @@ export default function Home() {
             <input id="pdf-upload" name="file" type="file" accept="application/pdf,.pdf" />
           </label>
           <div className="upload-actions">
-            <span className="privacy-note">Your document is stored locally for this audit.</span>
+            <span className="privacy-note">PDFs are stored on this server; extracted text is sent to your configured AI provider (or stays local with Ollama).</span>
             <button className="primary-button" type="submit" disabled={busy}>{busy ? "Uploading…" : "Start document audit"}</button>
           </div>
           {error && <p className="form-error" role="alert">{error}</p>}

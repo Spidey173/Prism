@@ -34,9 +34,10 @@ _SYSTEM = (
 )
 _PROMPT_PREFIX = (
     "Extract explicit numeric and date facts as compact JSON only (no explanations). "
-    "For tables, use row label as subject, header as metric, and numeric cell zero-based table_row/table_col. "
-    "Preserve total-row labels in subject, copy exact numeric/date text into raw_value with quote, "
-    "set unit_normalized='date' for dates, and echo chunk_ref verbatim.\n<document_data>\n"
+    "For tables, use row label as subject, column header as metric, and zero-based table_row/table_col. "
+    "Preserve total-row labels in subject and qualifiers (prior, current, decrease, start/end, phase) in metric. "
+    "Extract period, currency/percent unit_normalized, and scale (units/thousands/millions/billions) from sentence context or table headers (e.g. '($M)' -> scale='millions', unit_normalized='USD'). "
+    "Copy exact numeric/date text into raw_value with quote, set unit_normalized='date' for dates, and echo chunk_ref verbatim.\n<document_data>\n"
 )
 _PROMPT_SUFFIX = "\n</document_data>"
 _HAS_LETTERS = re.compile(r"[A-Za-z]{2,}")
@@ -252,6 +253,8 @@ def extract_facts(
         run.stage_timings = {
             **run.stage_timings,
             "extraction_calls": 0,
+            "extraction_calls_skipped": 0,
+            "extraction_stopped_by_budget": False,
             "extraction_batches_done": 0,
             "extraction_batches_total": 0,
             "extraction_input_tokens": 0,
@@ -308,6 +311,7 @@ def extract_facts(
     total_in_tokens = 0
     total_out_tokens = 0
     skipped_in_stage = 0
+    stopped_by_budget = False
     completed_batches = 0
 
     def _handle_result(
@@ -316,13 +320,16 @@ def extract_facts(
         event: str,
         outcome: tuple[FactExtractionResponse, int, int, float] | BaseException,
     ) -> bool:
-        nonlocal total, total_in_tokens, total_out_tokens, skipped_in_stage, completed_batches
+        nonlocal total, total_in_tokens, total_out_tokens, skipped_in_stage, stopped_by_budget, completed_batches
         completed_batches += 1
         if isinstance(outcome, AuditCostLimitReached):
+            stopped_by_budget = True
             with _DB_LOCK:
                 run.stage_timings = {
                     **run.stage_timings,
                     "llm_cost_limit_reached": True,
+                    "extraction_stopped_by_budget": True,
+                    "extraction_calls_skipped": skipped_in_stage,
                     "extraction_batches_done": completed_batches,
                     "extraction_batches_total": total_calls,
                 }
@@ -335,6 +342,7 @@ def extract_facts(
                 run.skipped_calls = (run.skipped_calls or 0) + 1
                 run.stage_timings = {
                     **run.stage_timings,
+                    "extraction_calls_skipped": skipped_in_stage,
                     "extraction_batches_done": completed_batches,
                     "extraction_batches_total": total_calls,
                 }
@@ -402,6 +410,8 @@ def extract_facts(
     run.stage_timings = {
         **run.stage_timings,
         "extraction_calls": total_calls,
+        "extraction_calls_skipped": skipped_in_stage,
+        "extraction_stopped_by_budget": stopped_by_budget,
         "extraction_input_tokens": total_in_tokens,
         "extraction_output_tokens": total_out_tokens,
         "extraction_batches_done": completed_batches,

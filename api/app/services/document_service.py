@@ -14,12 +14,12 @@ from typing import Any
 
 import structlog
 from fastapi import HTTPException, UploadFile, status
-from sqlalchemy import delete, func, insert, update
+from sqlalchemy import delete, func, insert, inspect, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.db.session import SessionLocal
+from app.db.session import SessionLocal, engine
 from app.models.audit import AuditRun, Document, Page, TextChunk
 from app.repositories.documents import (
     chunks_for_page,
@@ -400,6 +400,9 @@ def _mark_failed(db: Session, document_id: uuid.UUID, reason: str, run_id: uuid.
 
 
 def mark_interrupted_runs_failed() -> None:
+    if not inspect(engine).has_table("audit_runs"):
+        logger.warning("skipping_startup_run_cleanup_no_table")
+        return
     with SessionLocal() as db:
         db.execute(
             update(AuditRun)
@@ -412,6 +415,50 @@ def mark_interrupted_runs_failed() -> None:
             )
         )
         db.commit()
+
+
+def summarize_run_completeness(run: AuditRun | None) -> tuple[bool, list[str]]:
+    """Return (incomplete, reasons) for an audit run."""
+    if run is None:
+        return False, []
+    timings = getattr(run, "stage_timings", None) or {}
+
+    reasons: list[str] = []
+    ext_skipped = timings.get("extraction_calls_skipped")
+    ext_total = timings.get("extraction_batches_total") or timings.get("extraction_calls")
+    if isinstance(ext_skipped, int) and ext_skipped > 0:
+        if isinstance(ext_total, int) and ext_total > 0:
+            reasons.append(
+                f"Numeric & date fact extraction skipped {ext_skipped} of {ext_total} batches; rule checks ran on partial facts."
+            )
+        else:
+            reasons.append(f"Numeric & date fact extraction skipped {ext_skipped} batch(es); rule checks ran on partial facts.")
+
+    sem_skipped = timings.get("semantic_batches_skipped")
+    sem_total = timings.get("semantic_batches_total")
+    if isinstance(sem_skipped, int) and sem_skipped > 0:
+        if isinstance(sem_total, int) and sem_total > 0:
+            reasons.append(f"Semantic contradiction review skipped {sem_skipped} of {sem_total} batches.")
+        else:
+            reasons.append(f"Semantic contradiction review skipped {sem_skipped} batch(es).")
+
+    ext_budget = bool(timings.get("extraction_stopped_by_budget"))
+    sem_budget = bool(timings.get("semantic_stopped_by_budget"))
+    if ext_budget:
+        reasons.append("Numeric & date fact extraction stopped early because the audit cost limit was reached.")
+    if sem_budget:
+        reasons.append("Semantic contradiction review stopped early because the audit cost limit was reached.")
+    if timings.get("llm_cost_limit_reached") and not (ext_budget or sem_budget):
+        reasons.append("AI checks stopped early because the audit cost limit was reached.")
+
+    skipped_calls = getattr(run, "skipped_calls", 0) or 0
+    if skipped_calls > 0 and not reasons:
+        reasons.append(
+            f"{skipped_calls} AI check batch(es) failed or were skipped (extraction and/or semantic review); unverified issues may remain."
+        )
+
+    incomplete = bool(reasons) or skipped_calls > 0 or bool(timings.get("llm_cost_limit_reached"))
+    return incomplete, reasons
 
 
 def read_status(db: Session, document_id: uuid.UUID) -> AuditStatus:
@@ -440,6 +487,7 @@ def read_status(db: Session, document_id: uuid.UUID) -> AuditStatus:
     elif run.stage == "embedding" and isinstance(embedding_total, int):
         done = sentences_embedded if isinstance(sentences_embedded, int) else 0
         progress_message = f"embedded {done}/{embedding_total} claims"
+    incomplete, incomplete_reasons = summarize_run_completeness(run)
     return AuditStatus(
         document_id=document_id,
         audit_run_id=run.id,
@@ -447,6 +495,8 @@ def read_status(db: Session, document_id: uuid.UUID) -> AuditStatus:
         stage=run.stage,
         progress=run.progress,
         skipped_calls=run.skipped_calls,
+        incomplete=incomplete,
+        incomplete_reasons=incomplete_reasons,
         error=run.error,
         sentences_found=sentences_found if isinstance(sentences_found, int) else None,
         sentences_embedded=sentences_embedded if isinstance(sentences_embedded, int) else None,

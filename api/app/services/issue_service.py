@@ -14,6 +14,7 @@ from app.schemas.issues import (
     IssueFeedbackResponse,
     IssueView,
 )
+from app.services.document_service import summarize_run_completeness
 
 _SEVERITY_WEIGHT = {"high": 15, "med": 7, "low": 3}
 
@@ -73,5 +74,15 @@ def read_health(db: Session, document_id: UUID) -> DocumentHealth:
     run = latest_run(db, document_id)
     open_issues = list_issues(db, document_id, run.id if run else None, issue_status="open")
     counts = Counter(issue.severity for issue in open_issues)
-    score = max(0, 100 - sum(counts[level] * weight for level, weight in _SEVERITY_WEIGHT.items()))
-    return DocumentHealth(document_id=document_id, score=score, high=counts["high"], med=counts["med"], low=counts["low"])
+    incomplete, incomplete_reasons = summarize_run_completeness(run)
+    score: int | None = None if incomplete else max(0, 100 - sum(counts[level] * weight for level, weight in _SEVERITY_WEIGHT.items()))
+    return DocumentHealth(
+        document_id=document_id,
+        score=score,
+        high=counts["high"],
+        med=counts["med"],
+        low=counts["low"],
+        incomplete=incomplete,
+        incomplete_reasons=incomplete_reasons,
+        skipped_calls=run.skipped_calls if run else 0,
+    )

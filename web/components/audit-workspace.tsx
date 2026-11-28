@@ -19,6 +19,8 @@ type AuditStatus = {
   stage: string;
   progress: number;
   skipped_calls?: number;
+  incomplete?: boolean;
+  incomplete_reasons?: string[];
   error: string | null;
   sentences_found?: number | null;
   sentences_embedded?: number | null;
@@ -32,7 +34,7 @@ type Chunk = { id: string; sentence_id: string; segment_index: number; page_numb
 type PageAnnotations = { page_number: number; chunks: Chunk[] };
 type Evidence = { page_number: number; bboxes: number[][]; quote: string };
 type Issue = { id: string; type: string; detector: string; severity: string; status: string; title: string; explanation: string; confidence: number; needs_review: boolean; conflicting_span_a: string | null; conflicting_span_b: string | null; evidence: Evidence[] };
-type Health = { score: number; high: number; med: number; low: number };
+type Health = { score: number | null; high: number; med: number; low: number; incomplete?: boolean; incomplete_reasons?: string[]; skipped_calls?: number };
 
 export function AuditWorkspace({ documentId }: { documentId: string }) {
   const [status, setStatus] = useState<AuditStatus | null>(null);
@@ -54,6 +56,8 @@ export function AuditWorkspace({ documentId }: { documentId: string }) {
 
   const isDone = status?.status === "done" || status?.status === "completed";
   const showWorkspace = isDone || status?.stage === "semantic";
+  const isIncomplete = Boolean(status?.incomplete || (status?.skipped_calls ?? 0) > 0 || health?.incomplete);
+  const incompleteReasons = (status?.incomplete_reasons?.length ? status.incomplete_reasons : health?.incomplete_reasons) ?? [];
 
   useEffect(() => {
     annotationsCache.current.clear();
@@ -62,18 +66,28 @@ export function AuditWorkspace({ documentId }: { documentId: string }) {
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let transientErrors = 0;
+    const maxTransientRetries = 5;
+
     const poll = async () => {
       try {
         const response = await fetch(`${API_URL}/documents/${documentId}/status`);
-        if (!response.ok) throw new Error("Could not read audit status.");
+        if (response.status === 404) {
+          if (alive) setError("This document audit was not found.");
+          return;
+        }
+        if (!response.ok) throw new Error(`Could not read audit status (HTTP ${response.status}).`);
         const next = (await response.json()) as AuditStatus;
         if (!alive) return;
+        transientErrors = 0;
         setStatus((prev) =>
           prev &&
           prev.status === next.status &&
           prev.stage === next.stage &&
           prev.progress === next.progress &&
           prev.skipped_calls === next.skipped_calls &&
+          prev.incomplete === next.incomplete &&
+          (prev.incomplete_reasons?.join("|") ?? "") === (next.incomplete_reasons?.join("|") ?? "") &&
           prev.error === next.error &&
           prev.sentences_found === next.sentences_found &&
           prev.sentences_embedded === next.sentences_embedded &&
@@ -85,9 +99,22 @@ export function AuditWorkspace({ documentId }: { documentId: string }) {
             ? prev
             : next,
         );
-        if (next.status === "failed") setError(next.error ?? "The document could not be processed.");
+        if (next.status === "failed") {
+          setError(next.error ?? "The document could not be processed.");
+        } else {
+          setError(null);
+        }
         if (!TERMINAL_STATUSES.has(next.status)) timer = setTimeout(poll, POLL_INTERVAL_MS);
-      } catch (reason) { if (alive) setError(reason instanceof Error ? reason.message : "Could not reach the API."); }
+      } catch (reason) {
+        if (!alive) return;
+        transientErrors += 1;
+        if (transientErrors <= maxTransientRetries) {
+          setError("Connection to the API was interrupted; retrying…");
+          timer = setTimeout(poll, POLL_INTERVAL_MS * 2);
+        } else {
+          setError(reason instanceof Error ? reason.message : "Could not reach the API.");
+        }
+      }
     };
     void poll();
     return () => { alive = false; if (timer) clearTimeout(timer); };
@@ -193,7 +220,26 @@ export function AuditWorkspace({ documentId }: { documentId: string }) {
 
   return (
     <main className="workspace-shell">
-      <header className="topbar"><a className="wordmark" href="/">Prism</a><div className="health-header"><span className="eyebrow">DOCUMENT HEALTH</span><strong>{health?.score ?? "—"}<small> / 100</small></strong></div><div style={{ display: "flex", alignItems: "center", gap: 14 }}><div className="run-state" aria-live="polite"><span className={`state-dot ${isDone ? "is-done" : ""}`} />{isDone ? (status?.skipped_calls ? `completed with ${status.skipped_calls} skipped` : "Audit complete") : status?.stage === "semantic" ? "Semantic review…" : status?.progress_message ?? status?.stage ?? "Starting audit"}</div><a className="new-session-link" href="/">+ New session</a></div></header>
+      <header className="topbar">
+        <a className="wordmark" href="/">Prism</a>
+        <div className={`health-header ${isIncomplete ? "is-incomplete" : ""}`}>
+          <span className="eyebrow">DOCUMENT HEALTH</span>
+          {isIncomplete ? <strong>Incomplete</strong> : <strong>{health?.score ?? "—"}<small> / 100</small></strong>}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          <div className="run-state" aria-live="polite">
+            <span className={`state-dot ${isDone ? (isIncomplete ? "is-warning" : "is-done") : ""}`} />
+            {isDone
+              ? isIncomplete
+                ? `Audit incomplete (${status?.skipped_calls ?? 0} skipped)`
+                : "Audit complete"
+              : status?.stage === "semantic"
+                ? "Semantic review…"
+                : status?.progress_message ?? status?.stage ?? "Starting audit"}
+          </div>
+          <a className="new-session-link" href="/">+ New session</a>
+        </div>
+      </header>
       {!showWorkspace ? <section className="progress-card" aria-live="polite"><p className="eyebrow">DOCUMENT INTAKE</p><h1>{status?.status === "failed" ? "This PDF needs attention" : "Reading your document"}</h1><p className="muted">{status?.progress_message ? `${status.progress_message}…` : status?.stage === "embedding" && status.embedding_total != null ? `Embedding ${status.sentences_embedded ?? 0} of ${status.embedding_total} claim sentences (${status.embedding_progress ?? 0}%)…` : (error ?? "Extracting facts and checking the document for inconsistencies.")}</p><div className="progress-track"><div style={{ width: `${status?.progress ?? 4}%` }} /></div><div className="stage-list"><span className={status?.stage === "parsing" ? "active" : "complete"}>01 Parse</span><span className={status?.stage === "embedding" ? "active" : status?.stage === "extracting" || status?.stage === "checking" || showWorkspace ? "complete" : ""}>02 Embed</span><span className={status?.stage === "extracting" ? "active" : status?.stage === "checking" || showWorkspace ? "complete" : ""}>03 Extract facts</span><span className={status?.stage === "checking" ? "active" : showWorkspace ? "complete" : ""}>04 Rules</span><span className={status?.stage === "semantic" ? "active" : isDone ? "complete" : ""}>05 Semantic review</span></div>{status?.status === "failed" && <a className="text-link" href="/">Choose another PDF</a>}</section> : (
         <section className="audit-layout">
           <PdfViewer
@@ -211,7 +257,37 @@ export function AuditWorkspace({ documentId }: { documentId: string }) {
             onPageChange={pageChanged}
             onZoomChange={setZoom}
           />
-          <aside className="issues-panel" aria-label="Document issues"><div className="panel-heading"><p className="eyebrow">RED-PEN REVIEW</p><h2>Issues</h2><span>{visibleIssues.length} of {issues.length} findings · {health?.high ?? 0} high</span></div><div className="issue-filters"><label>Type<select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)}><option value="all">All types</option>{[...new Set(issues.map((issue) => issue.type))].map((type) => <option key={type} value={type}>{type.replaceAll("_", " ")}</option>)}</select></label><label>Detector<select value={detectorFilter} onChange={(event) => setDetectorFilter(event.target.value)}><option value="all">All detectors</option><option value="rule">Rule-based</option><option value="llm_pair">AI-judged</option></select></label></div>{error && <p className="form-error" role="alert">{error}</p>}{visibleIssues.length === 0 ? <p className="empty-note">{issues.length ? "No findings match these filters." : "No issues were found. The document passed the current checks."}</p> : <ol className="issue-list">{visibleIssues.map((issue) => <li key={issue.id}><article className={`issue-card ${selectedIssue?.id === issue.id ? "selected" : ""}`}><button className="issue-select" type="button" onClick={() => selectIssue(issue)}><span className={`severity-tag ${issue.severity}`}>{issue.severity}</span><span className="issue-title">{issue.title}</span><span className="issue-meta"><span>{issue.detector === "llm_pair" ? "AI-judged" : "Rule-based"}</span><span>{Math.round(issue.confidence * 100)}% confidence</span>{issue.needs_review && <strong>Needs review</strong>}</span><span className="issue-explanation">{issue.explanation}</span>{issue.detector === "llm_pair" ? <span className="semantic-quotes">{issue.evidence.slice(0, 2).map((item, index) => <span key={`${issue.id}-${index}`}><small>Page {item.page_number}</small><q>{renderQuoteWithSpan(item.quote, index === 0 ? issue.conflicting_span_a : issue.conflicting_span_b)}</q></span>)}</span> : <span className="issue-evidence-quotes">{issue.evidence.map((item, index) => <span key={`${issue.id}-${index}`}>p. {item.page_number}: “{item.quote}”</span>)}</span>}</button>{issue.status === "open" ? <div className="feedback-actions"><button type="button" onClick={() => void sendFeedback(issue, "confirm")}>Confirm</button><button type="button" onClick={() => void sendFeedback(issue, "false_positive")}>False positive</button></div> : <p className="issue-status">Marked {issue.status.replace("_", " ")}</p>}</article></li>)}</ol>}<button className="debug-toggle" type="button" aria-expanded={debugOpen} onClick={() => setDebugOpen((open) => !open)}>{debugOpen ? "Hide" : "Show"} chunk debug panel</button>{debugOpen && <VirtualizedChunkList chunks={annotations?.chunks ?? []} selectedChunk={selectedChunk} onSelectChunk={handleSelectChunk} />}</aside>
+          <aside className="issues-panel" aria-label="Document issues">
+            <div className="panel-heading">
+              <p className="eyebrow">RED-PEN REVIEW</p>
+              <h2>Issues</h2>
+              <span>{visibleIssues.length} of {issues.length} findings · {health?.high ?? 0} high</span>
+            </div>
+            {isIncomplete && (
+              <div className="audit-banner is-warning" role="alert">
+                <strong>Incomplete audit</strong>
+                <p>Some AI checks did not finish, so this report cannot confirm the document passed.</p>
+                {incompleteReasons.length > 0 && (
+                  <ul>
+                    {incompleteReasons.map((reason, idx) => <li key={idx}>{reason}</li>)}
+                  </ul>
+                )}
+              </div>
+            )}
+            <div className="issue-filters"><label>Type<select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)}><option value="all">All types</option>{[...new Set(issues.map((issue) => issue.type))].map((type) => <option key={type} value={type}>{type.replaceAll("_", " ")}</option>)}</select></label><label>Detector<select value={detectorFilter} onChange={(event) => setDetectorFilter(event.target.value)}><option value="all">All detectors</option><option value="rule">Rule-based</option><option value="llm_pair">AI-judged</option></select></label></div>
+            {error && <p className="form-error" role="alert">{error}</p>}
+            {visibleIssues.length === 0 ? (
+              <p className="empty-note">
+                {issues.length
+                  ? "No findings match these filters."
+                  : isIncomplete
+                    ? "No issues were found in the checks that ran, but this audit is incomplete so unverified errors may remain."
+                    : "No issues were found. The document passed the current checks."}
+              </p>
+            ) : <ol className="issue-list">{visibleIssues.map((issue) => <li key={issue.id}><article className={`issue-card ${selectedIssue?.id === issue.id ? "selected" : ""}`}><button className="issue-select" type="button" onClick={() => selectIssue(issue)}><span className={`severity-tag ${issue.severity}`}>{issue.severity}</span><span className="issue-title">{issue.title}</span><span className="issue-meta"><span>{issue.detector === "llm_pair" ? "AI-judged" : "Rule-based"}</span><span>{Math.round(issue.confidence * 100)}% confidence</span>{issue.needs_review && <strong>Needs review</strong>}</span><span className="issue-explanation">{issue.explanation}</span>{issue.detector === "llm_pair" ? <span className="semantic-quotes">{issue.evidence.slice(0, 2).map((item, index) => <span key={`${issue.id}-${index}`}><small>Page {item.page_number}</small><q>{renderQuoteWithSpan(item.quote, index === 0 ? issue.conflicting_span_a : issue.conflicting_span_b)}</q></span>)}</span> : <span className="issue-evidence-quotes">{issue.evidence.map((item, index) => <span key={`${issue.id}-${index}`}>p. {item.page_number}: “{item.quote}”</span>)}</span>}</button>{issue.status === "open" ? <div className="feedback-actions"><button type="button" onClick={() => void sendFeedback(issue, "confirm")}>Confirm</button><button type="button" onClick={() => void sendFeedback(issue, "false_positive")}>False positive</button></div> : <p className="issue-status">Marked {issue.status.replace("_", " ")}</p>}</article></li>)}</ol>}
+            <button className="debug-toggle" type="button" aria-expanded={debugOpen} onClick={() => setDebugOpen((open) => !open)}>{debugOpen ? "Hide" : "Show"} chunk debug panel</button>
+            {debugOpen && <VirtualizedChunkList chunks={annotations?.chunks ?? []} selectedChunk={selectedChunk} onSelectChunk={handleSelectChunk} />}
+          </aside>
         </section>
       )}
     </main>
