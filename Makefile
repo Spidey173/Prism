@@ -1,7 +1,7 @@
 .PHONY: setup dev up down logs migrate revision lint typecheck test test-unit eval eval-real db-local migrate-local dev-api dev-web audit-sample
 
-PYTHON := $(shell if [ -x api/.venv/bin/python ]; then echo api/.venv/bin/python; else echo python3; fi)
-RUFF := $(shell if [ -x api/.venv/bin/ruff ]; then echo api/.venv/bin/ruff; else echo ruff; fi)
+PYTHON := $(shell if [ -x api/.venv/bin/python ]; then echo "$(CURDIR)/api/.venv/bin/python"; else echo python3; fi)
+RUFF := $(shell if [ -x api/.venv/bin/ruff ]; then echo "$(CURDIR)/api/.venv/bin/ruff"; else echo ruff; fi)
 
 setup:
 	@test -f .env || cp .env.example .env
@@ -30,16 +30,16 @@ revision:
 	docker compose exec api alembic revision --autogenerate -m "$(m)"
 
 lint:
-	cd api && ../$(RUFF) check .
+	cd api && "$(RUFF)" check .
 
 typecheck:
 	cd web && npm run typecheck
 
 test-unit:
-	cd api && ../$(PYTHON) -m pytest tests/test_checks tests/test_value_normalization.py tests/test_semantic_candidates.py tests/test_llm.py tests/test_retry_and_skip.py -v
+	cd api && "$(PYTHON)" -m pytest tests/test_checks tests/test_value_normalization.py tests/test_semantic_candidates.py tests/test_llm.py tests/test_retry_and_skip.py -v
 
 test:
-	set -a; . ./.env; set +a; cd api && pytest
+	set -a; . ./.env; set +a; cd api && "$(PYTHON)" -m pytest
 
 db-local:
 	brew services start postgresql@17

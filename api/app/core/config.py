@@ -148,12 +148,14 @@ class Settings(BaseSettings):
         if not isinstance(data, dict):
             data = {}
 
-        provider = (data.get("llm_provider") or os.getenv("LLM_PROVIDER") or "").strip().lower()
-        key = data.get("llm_api_key") or os.getenv("LLM_API_KEY") or ""
+        explicit_provider = data.get("llm_provider")
+        env_provider = (os.getenv("LLM_PROVIDER") or "").strip().lower()
+        provider = (explicit_provider or env_provider or "").strip().lower()
 
         # Auto-detect provider if default 'openai' was not explicitly intended with an OpenAI key
-        if not provider or provider == "openai":
-            if not key and not os.getenv("OPENAI_API_KEY"):
+        raw_key = data.get("llm_api_key")
+        if not explicit_provider and (not provider or provider == "openai"):
+            if not raw_key and not os.getenv("OPENAI_API_KEY"):
                 if os.getenv("ANTHROPIC_API_KEY"):
                     provider = "anthropic"
                 elif os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"):
@@ -171,32 +173,42 @@ class Settings(BaseSettings):
         data["llm_provider"] = provider
 
         preset = PROVIDER_PRESETS.get(provider, {})
+        requires_key = bool(preset.get("requires_key", True))
+        env_matches_provider = not env_provider or env_provider == provider
 
-        # Resolve API key if not supplied
-        if not key:
+        # Pydantic BaseSettings merges LLM_* env vars into `data` before this validator runs.
+        # Do not let another provider's LLM_API_KEY / LLM_API_BASE / LLM_MODEL leak into `provider`.
+        key = raw_key if isinstance(raw_key, str) else ""
+        if key and key == (os.getenv("LLM_API_KEY") or "") and (not env_matches_provider or not requires_key):
+            if not (env_provider == provider and requires_key):
+                key = ""
+
+        # Resolve API key only from the active provider's own env vars (never from another provider's key)
+        if not key and "llm_api_key" not in data:
             for env_name in preset.get("env_keys", []):
+                if env_name == "LLM_API_KEY" and (not env_matches_provider or not requires_key):
+                    continue
                 val = os.getenv(env_name)
                 if val:
                     key = val
                     break
-            if not key:
-                for env_name in (
-                    "OPENAI_API_KEY",
-                    "ANTHROPIC_API_KEY",
-                    "GEMINI_API_KEY",
-                    "GOOGLE_API_KEY",
-                    "GROQ_API_KEY",
-                    "OPENROUTER_API_KEY",
-                    "DEEPSEEK_API_KEY",
-                ):
-                    val = os.getenv(env_name)
-                    if val:
-                        key = val
-                        break
+        elif not key and not env_matches_provider:
+            for env_name in preset.get("env_keys", []):
+                if env_name == "LLM_API_KEY":
+                    continue
+                val = os.getenv(env_name)
+                if val:
+                    key = val
+                    break
+
+        if not requires_key and key == (os.getenv("LLM_API_KEY") or "") and env_provider != provider:
+            key = ""
         data["llm_api_key"] = key
 
         # Resolve API base
-        api_base = data.get("llm_api_base") or os.getenv("LLM_API_BASE")
+        api_base = data.get("llm_api_base")
+        if api_base and api_base == (os.getenv("LLM_API_BASE") or "") and not env_matches_provider:
+            api_base = None
         known_preset_bases = {p["api_base"] for p in PROVIDER_PRESETS.values() if p.get("api_base")}
         if not api_base or api_base in known_preset_bases:
             if provider == "ollama":
@@ -213,7 +225,9 @@ class Settings(BaseSettings):
             data["llm_api_base"] = api_base
 
         # Resolve Model
-        model = data.get("llm_model") or os.getenv("LLM_MODEL")
+        model = data.get("llm_model")
+        if model and model == (os.getenv("LLM_MODEL") or "") and not env_matches_provider:
+            model = None
         known_preset_models = {p["default_model"] for p in PROVIDER_PRESETS.values() if p.get("default_model")}
         if not model or model in known_preset_models:
             if preset.get("default_model"):
@@ -231,10 +245,6 @@ class Settings(BaseSettings):
         if emb_model:
             data["embedding_model"] = emb_model
             data["fastembed_model"] = emb_model
-
-        # If provider does not require key (ollama, local, fake), do not force a key from .env unless explicitly given
-        if not preset.get("requires_key", True) and "llm_api_key" not in data:
-            data["llm_api_key"] = ""
 
         return data
 

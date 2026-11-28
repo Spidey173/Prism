@@ -25,6 +25,37 @@ class DummySchema(BaseModel):
     count: int
 
 
+_LLM_ENV_VARS = (
+    "LLM_PROVIDER",
+    "LLM_API_KEY",
+    "LLM_MODEL",
+    "LLM_API_BASE",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GROQ_API_KEY",
+    "OPENROUTER_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "MISTRAL_API_KEY",
+    "TOGETHER_API_KEY",
+    "AZURE_OPENAI_API_KEY",
+    "AZURE_API_KEY",
+    "OLLAMA_HOST",
+    "OLLAMA_API_BASE",
+    "OLLAMA_API_KEY",
+    "LOCAL_API_KEY",
+    "VLLM_API_KEY",
+    "LMSTUDIO_API_KEY",
+)
+
+
+@pytest.fixture(autouse=True)
+def _clean_llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in _LLM_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+
 # ============================================================================
 # 1. JSON Payload Extractor Tests
 # ============================================================================
@@ -158,6 +189,35 @@ def test_build_llm_client_missing_key_error(monkeypatch: pytest.MonkeyPatch) -> 
 
     with pytest.raises(ValueError, match="No API key found for LLM_PROVIDER='openai'"):
         build_llm_client(settings)
+
+
+def test_provider_keys_do_not_leak_across_providers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "groq")
+    monkeypatch.setenv("LLM_API_KEY", "gsk-from-dotenv")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-from-dotenv")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-from-dotenv")
+    monkeypatch.setenv("LLM_API_BASE", "https://api.groq.com/openai/v1")
+    monkeypatch.setenv("LLM_MODEL", "qwen/qwen3.8-27b")
+
+    ollama = Settings(_env_file=None, llm_provider="ollama")
+    assert ollama.llm_provider == "ollama"
+    assert ollama.llm_api_key == ""
+    assert ollama.llm_api_base == "http://localhost:11434/v1"
+    assert ollama.llm_model == "llama3.2"
+
+    fake = Settings(_env_file=None, llm_provider="fake")
+    assert fake.llm_api_key == ""
+
+    # Switching to anthropic without ANTHROPIC_API_KEY must not inherit GROQ_API_KEY or OPENAI_API_KEY
+    anthropic = Settings(_env_file=None, llm_provider="anthropic")
+    assert anthropic.llm_provider == "anthropic"
+    assert anthropic.llm_api_key == ""
+    assert anthropic.llm_api_base == "https://api.anthropic.com/v1"
+
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    with pytest.raises(ValueError, match="API key required for Anthropic"):
+        build_llm_client(anthropic)
 
 
 # ============================================================================
