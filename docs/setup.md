@@ -32,8 +32,8 @@ See [`.env.example`](../.env.example) for defaults.
 | `LLM_API_KEY` | API key (auto-reads `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, etc.) | `""` |
 | `LLM_MODEL` | Model name override | Provider default |
 | `LLM_API_BASE` | OpenAI-compatible or Anthropic base URL | Provider default |
-| `LLM_INPUT_USD_PER_MILLION` / `LLM_OUTPUT_USD_PER_MILLION` | Token pricing for cost tracking | `0` |
-| `LLM_MAX_COST_PER_AUDIT_USD` | Hard USD budget ceiling per audit run | `0.50` |
+| `LLM_INPUT_USD_PER_MILLION` / `LLM_OUTPUT_USD_PER_MILLION` | Token pricing for cost tracking (must be non-zero for `LLM_MAX_COST_PER_AUDIT_USD` to enforce a cap) | `0` |
+| `LLM_MAX_COST_PER_AUDIT_USD` | Hard USD budget ceiling per audit run (requires non-zero token prices above) | `0.50` |
 | `LLM_MAX_OUTPUT_TOKENS` | Output token cap per LLM request | `800` |
 | `LLM_EXTRACTION_MAX_TOKENS` | Tight output token cap for fact-extraction calls | `500` |
 | `LLM_EXTRACTION_BATCH_TOKEN_BUDGET` | Approximate input token budget per extraction batch | `1800` |
@@ -52,8 +52,8 @@ See [`.env.example`](../.env.example) for defaults.
 
 ```bash
 make test-unit   # DB-free unit tests (checks, normalization, LLM adapter, retries)
-make test        # Full pytest suite (requires PostgreSQL + pgvector on port 5433)
+make test        # Full pytest suite via api/.venv (requires PostgreSQL + pgvector on port 5433)
 make lint        # Ruff linter across api/
 make typecheck   # TypeScript type check across web/
-make eval        # Phase 4 10-PDF evaluation harness (fake_llm mode, $0 API cost)
+make eval        # 10-PDF evaluation harness (fake_llm mode, $0 API cost)
 ```

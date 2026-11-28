@@ -2,7 +2,7 @@
 
 ## Components
 
-- **Web (`web/`)**: Next.js 15 App Router workspace (`AuditWorkspace`) that uploads PDFs, polls run status every 2s until `done`/`completed`/`failed`, lazy-renders PDF pages via `pdfjs-dist` + `IntersectionObserver`, highlights only the active page and selected chunk/issue bounding boxes, and virtualizes the chunk debug list.
+- **Web (`web/`)**: Next.js 15 App Router workspace (`AuditWorkspace`) that uploads PDFs, polls run status every 1s (with retry on transient errors) until `done`/`completed`/`failed`, lazy-renders PDF pages via `pdfjs-dist` + `IntersectionObserver`, highlights only the active page and selected chunk/issue bounding boxes, surfaces incomplete-audit warnings, and virtualizes the chunk debug list.
 - **API (`api/app/`)**: FastAPI application exposing `/health`, `/health/db`, document upload/status/annotations/file routes, and issue/health/feedback routes (full schema at `http://localhost:8000/docs`).
 - **Database (`PostgreSQL 17 + pgvector`)**: Stores `documents`, `audit_runs`, `pages`, `chunks` (with 384-dim `Vector` + HNSW cosine index), `facts`, `issues`, `issue_evidence`, `issue_feedback`, and `semantic_verdict_cache`.
 
@@ -17,5 +17,5 @@
 ## Known Limitations
 
 1. **Unruled tables**: Completely borderless tables are parsed as plain sentence chunks rather than `table` chunks.
-2. **Short/antonym semantic claims**: `is_claim_like()` skips short sentences (<55 chars or <8 words), and `SEMANTIC_SIMILARITY_THRESHOLD` (`0.70`) can filter out direct antonym pairs.
+2. **Short/antonym semantic claims**: `is_claim_like()` skips short sentences (`< 25` chars) and non-claim prose, and `SEMANTIC_SIMILARITY_THRESHOLD` (`0.70`) can filter out direct antonym pairs.
 3. **Newline boundaries in `pysbd`**: `pdf_parser.py` joins blocks and pages with `\n\n`, which `pysbd` treats as sentence boundaries.
