@@ -32,6 +32,7 @@ from app.services.checks import (  # noqa: E402
 )
 from app.services.checks.types import FactRecord  # noqa: E402
 from app.services.cost_control import AuditCostLimitReached, BudgetedLLMClient  # noqa: E402
+from app.services.document_service import _get_embedding_model  # noqa: E402
 from app.services.fact_extraction import _SYSTEM, _chunk_payload, _delimited_payload  # noqa: E402
 from app.services.llm import FakeLLMClient, LLMClient, build_llm_client  # noqa: E402
 from app.services.pdf_parser import ParsedSegment, parse_pdf  # noqa: E402
@@ -41,6 +42,7 @@ from app.services.semantic_candidates import (  # noqa: E402
     generate_candidate_pairs,
     is_claim_like,
     rank_embedding_neighbors,
+    select_claim_segment_indices,
 )
 from app.services.value_normalization import contains_number_or_date, normalize_value  # noqa: E402
 
@@ -94,6 +96,12 @@ def _fake_eval_handler(prompt: str, schema: type[BaseModel]) -> dict[str, Any]:
                 if "%" in str(fact.get("raw_value", "")):
                     fact["unit_normalized"] = "%"
                 facts.append(fact)
+        for tbl in payload.get("tables", []):
+            if isinstance(tbl, dict):
+                for fact in _extract_table_facts(tbl):
+                    if "%" in str(fact.get("raw_value", "")):
+                        fact["unit_normalized"] = "%"
+                    facts.append(fact)
         return {"facts": facts}
     if schema.__name__ == "SemanticJudgmentBatch":
         cues = (("may be renewed", "cannot be renewed"), ("written notice", "without giving any prior notice"), ("prohibited from", "may freely"), ("within two hours", "before the next business day"), ("allowed within", "no refunds"))
@@ -115,16 +123,23 @@ def _fake_eval_handler(prompt: str, schema: type[BaseModel]) -> dict[str, Any]:
 def _audit_pdf(pdf_path: Path, embedder: TextEmbedding, settings: Settings, fake_llm: bool) -> dict[str, Any]:
     t0 = time.perf_counter()
     parsed = parse_pdf(pdf_path.read_bytes(), max_pages=settings.max_pdf_pages)
-    embeddings = [list(map(float, v)) for v in embedder.embed([s.text for s in parsed.segments])]
+    selected_indices, _ = select_claim_segment_indices(parsed.segments)
+    order = sorted(selected_indices, key=lambda idx: len(parsed.segments[idx].text))
+    emb_by_seg_idx: dict[int, list[float]] = {}
+    if order:
+        vecs = list(embedder.embed([parsed.segments[idx].text for idx in order], batch_size=64))
+        for idx, vec in zip(order, vecs, strict=True):
+            emb_by_seg_idx[idx] = [float(v) for v in vec]
     page_counts: dict[int, int] = {}
     chunks: list[_SegmentChunk] = []
     emb_by_id: dict[UUID, list[float]] = {}
-    for seg, emb in zip(parsed.segments, embeddings, strict=True):
+    for seg_idx, seg in enumerate(parsed.segments):
         idx = page_counts.get(seg.page_number, 0)
         page_counts[seg.page_number] = idx + 1
         cid = uuid4()
         chunks.append(_SegmentChunk(seg, cid, idx))
-        emb_by_id[cid] = emb
+        if seg_idx in emb_by_seg_idx:
+            emb_by_id[cid] = emb_by_seg_idx[seg_idx]
 
     usage = {"tokens": 0, "cost": Decimal(0)}
 
@@ -172,7 +187,7 @@ def _audit_pdf(pdf_path: Path, embedder: TextEmbedding, settings: Settings, fake
     det_issues = [PredictedIssue(f.issue_type, f.detector, sorted({e.page_number for e in f.evidence}), " | ".join([f.title, f.explanation, *(e.quote for e in f.evidence), *(e.raw_value or "" for e in f.evidence)])) for f in findings]
     covered = {frozenset((a.chunk_id, b.chunk_id)) for f in findings for i, a in enumerate(f.evidence) for b in f.evidence[i + 1 :] if a.chunk_id != b.chunk_id}
 
-    claims = {ch.id: CandidateClaim(ch.id, ch.page_number, ch.chunk_index, ch.sentence_id, ch.text) for ch in chunks if ch.chunk_type == "sentence" and is_claim_like(ch.text)}
+    claims = {ch.id: CandidateClaim(ch.id, ch.page_number, ch.chunk_index, ch.sentence_id, ch.text) for ch in chunks if ch.id in emb_by_id and ch.chunk_type == "sentence" and is_claim_like(ch.text)}
     pairs = generate_candidate_pairs(rank_embedding_neighbors(list(claims.values()), emb_by_id, settings.semantic_top_k), claims, similarity_threshold=settings.semantic_similarity_threshold, min_chunk_distance=settings.semantic_min_chunk_distance, max_pairs=settings.semantic_max_pairs_per_audit, covered_pairs=covered)
     sem_issues, verdicts = [], {}
     try:
@@ -216,7 +231,7 @@ def main() -> int:
     if not args.fake_llm and not settings.llm_api_key and os.getenv("LLM_PROVIDER", "").lower() not in ("ollama", "local", "vllm", "lmstudio"):
         parser.error("No LLM API key configured. Pass --fake-llm for CI mode or configure .env for make eval-real.")
 
-    embedder = TextEmbedding(model_name=settings.fastembed_model)
+    embedder = _get_embedding_model(settings.embedding_model, max_length=128)
     manifests = sorted(CORPUS_DIR.glob("*.expected.json"))
     n_clean = sum(1 for p in manifests if json.loads(p.read_text()).get("is_clean"))
     per_type = {t: [0, 0, 0, 0] for t in (*DETECTOR_TYPES, "semantic_contradiction")}

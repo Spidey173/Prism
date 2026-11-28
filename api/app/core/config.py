@@ -118,6 +118,7 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg:///auditor?port=5433"
     upload_dir: str = "./data/uploads"
     embedding_dim: int = 384
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
     fastembed_model: str = "BAAI/bge-small-en-v1.5"
     max_upload_bytes: int = 50_000_000
     max_pdf_pages: int = 500
@@ -129,6 +130,10 @@ class Settings(BaseSettings):
     llm_output_usd_per_million: Decimal = Decimal("0")
     llm_max_cost_per_audit_usd: Decimal = Decimal("0.50")
     llm_max_output_tokens: int = 800
+    llm_extraction_max_tokens: int = 500
+    llm_extraction_batch_token_budget: int = 1800
+    llm_extraction_concurrency: int = 4
+    llm_disable_thinking: bool = True
     llm_max_output_tokens_per_min: int | None = None
     llm_timeout_seconds: int = 90
     semantic_top_k: int = 5
@@ -215,6 +220,17 @@ class Settings(BaseSettings):
                 model = preset["default_model"]
         if model:
             data["llm_model"] = model
+
+        # Resolve embedding model (EMBEDDING_MODEL takes precedence over legacy FASTEMBED_MODEL)
+        emb_model = (
+            data.get("embedding_model")
+            or os.getenv("EMBEDDING_MODEL")
+            or data.get("fastembed_model")
+            or os.getenv("FASTEMBED_MODEL")
+        )
+        if emb_model:
+            data["embedding_model"] = emb_model
+            data["fastembed_model"] = emb_model
 
         # If provider does not require key (ollama, local, fake), do not force a key from .env unless explicitly given
         if not preset.get("requires_key", True) and "llm_api_key" not in data:

@@ -31,3 +31,4 @@ class LLMUsage(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: Decimal = Decimal("0")
+    latency_seconds: float = 0.0

@@ -19,6 +19,13 @@ class AuditStatus(BaseModel):
     progress: int
     skipped_calls: int = 0
     error: str | None = None
+    sentences_found: int | None = None
+    sentences_embedded: int | None = None
+    embedding_total: int | None = None
+    embedding_progress: int | None = None
+    extraction_batches_done: int | None = None
+    extraction_batches_total: int | None = None
+    progress_message: str | None = None
 
 
 class ChunkAnnotation(BaseModel):

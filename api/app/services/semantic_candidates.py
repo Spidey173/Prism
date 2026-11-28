@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
 
@@ -27,18 +29,69 @@ class CandidatePair:
 
 
 _CAPTION_START = re.compile(r"^(?:fig(?:ure)?\.?|table|exhibit|chart|appendix)\s*\d*\b", re.IGNORECASE)
+_DIGIT_OR_PERCENT_OR_DATE = re.compile(
+    r"\d|%|"
+    r"\b(?:percent|percentage|january|february|march|april|may|june|july|august|september|october|november|december|"
+    r"jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|q[1-4]|fy\d+|"
+    r"zero|one|two|three|four|five|six|seven|eight|nine|ten|hundred|thousand|million|billion|"
+    r"annual|annually|monthly|quarterly|weekly|daily|yearly)\b",
+    re.IGNORECASE,
+)
+_COMPARISON_WORDS = re.compile(
+    r"\b(?:more|less|greater|fewer|higher|lower|larger|smaller|bigger|exceed|exceeds|exceeded|exceeding|"
+    r"above|below|over|under|least|most|equal|equals|same|different|differ|differs|"
+    r"increase|increases|increased|increasing|decrease|decreases|decreased|decreasing|"
+    r"growth|decline|declines|declined|rise|rose|drop|dropped|"
+    r"prior|previous|current|earlier|later|before|after|between|than|compared|versus|vs|"
+    r"within|beyond|without|until|unless|except|only|always|never|none|no|not|cannot|"
+    r"must|shall|should|may|prohibit|prohibited|prohibits|allow|allows|allowed|"
+    r"permit|permits|permitted|require|requires|required|exclude|excludes|excluded)\b",
+    re.IGNORECASE,
+)
+
+
+def normalize_claim_text(text: str) -> str:
+    return " ".join(text.split()).casefold()
 
 
 def is_claim_like(text: str) -> bool:
     clean = " ".join(text.split())
-    if len(clean) < 55 or len(clean.split()) < 8:
+    if len(clean) < 25:
         return False
     if _CAPTION_START.match(clean) or clean.endswith(":"):
         return False
     letters = [character for character in clean if character.isalpha()]
     if letters and sum(character.isupper() for character in letters) / len(letters) > 0.8:
         return False
-    return True
+    return bool(_DIGIT_OR_PERCENT_OR_DATE.search(clean) or _COMPARISON_WORDS.search(clean))
+
+
+def select_claim_segment_indices(segments: Sequence[Any]) -> tuple[list[int], int]:
+    """Return indices of unique, non-header/footer claim-like sentence segments and total sentence count."""
+    pages_by_norm: dict[str, set[int]] = {}
+    sentences_found = 0
+    for segment in segments:
+        if getattr(segment, "chunk_type", "sentence") != "sentence":
+            continue
+        sentences_found += 1
+        norm = normalize_claim_text(segment.text)
+        pages_by_norm.setdefault(norm, set()).add(segment.page_number)
+
+    selected: list[int] = []
+    seen_norms: set[str] = set()
+    for index, segment in enumerate(segments):
+        if getattr(segment, "chunk_type", "sentence") != "sentence":
+            continue
+        norm = normalize_claim_text(segment.text)
+        if len(pages_by_norm.get(norm, ())) >= 3:
+            continue
+        if not is_claim_like(segment.text):
+            continue
+        if norm in seen_norms:
+            continue
+        seen_norms.add(norm)
+        selected.append(index)
+    return selected, sentences_found
 
 
 def rank_embedding_neighbors(

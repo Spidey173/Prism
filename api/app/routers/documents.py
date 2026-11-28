@@ -10,7 +10,7 @@ from app.schemas.documents import AuditStatus, DocumentCreated, PageAnnotations
 from app.services.document_service import (
     create_upload,
     document_file_path,
-    process_document,
+    process_document_off_loop,
     read_page_annotations,
     read_status,
 )
@@ -31,7 +31,7 @@ def upload_document(
         response.status_code = 200
     else:
         response.status_code = 202
-        background_tasks.add_task(process_document, result.id, audit_run_id=result.audit_run_id)
+        background_tasks.add_task(process_document_off_loop, result.id, audit_run_id=result.audit_run_id)
     return result
 
 

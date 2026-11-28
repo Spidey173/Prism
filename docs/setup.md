@@ -2,29 +2,17 @@
 
 ## Local Setup (macOS without Docker)
 
-1. Install and start PostgreSQL 17 with `pgvector` on port `5433`:
+1. Install PostgreSQL 17 with `pgvector` (once):
    ```bash
    brew install postgresql@17 pgvector
-   make db-local
    ```
-2. Create the Python virtualenv and install API dependencies:
+2. Run one-command setup (creates `.env`, Python `.venv`, installs API + Web deps, starts Postgres on port `5433`, and runs migrations):
    ```bash
-   cd api
-   python3.12 -m venv .venv
-   source .venv/bin/activate
-   pip install -e '.[dev]'
-   cd ..
+   make setup
    ```
-3. Configure `.env`, apply migrations, and install web dependencies:
+3. Start both servers (API at `http://localhost:8000`, Web at `http://localhost:3000`):
    ```bash
-   cp .env.example .env
-   make migrate-local
-   cd web && npm ci && cd ..
-   ```
-4. Start both servers in separate terminals:
-   ```bash
-   make dev-api   # http://localhost:8000 (Swagger at /docs)
-   make dev-web   # http://localhost:3000
+   make dev
    ```
 
 ## Full Environment Variables
@@ -39,7 +27,7 @@ See [`.env.example`](../.env.example) for defaults.
 | `MAX_UPLOAD_BYTES` | Maximum upload size in bytes | `50000000` |
 | `MAX_PDF_PAGES` | Maximum page count per PDF | `500` |
 | `EMBEDDING_DIM` | Embedding vector dimension | `384` |
-| `FASTEMBED_MODEL` | Local FastEmbed model name | `BAAI/bge-small-en-v1.5` |
+| `EMBEDDING_MODEL` | Local FastEmbed model name (`FASTEMBED_MODEL` fallback) | `BAAI/bge-small-en-v1.5` |
 | `LLM_PROVIDER` | Provider preset (`openai`, `anthropic`, `gemini`, `groq`, `openrouter`, `ollama`, `local`, `vllm`, `lmstudio`, `deepseek`, `mistral`, `together`, `azure`, `fake`) | `openai` |
 | `LLM_API_KEY` | API key (auto-reads `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, etc.) | `""` |
 | `LLM_MODEL` | Model name override | Provider default |
@@ -47,6 +35,10 @@ See [`.env.example`](../.env.example) for defaults.
 | `LLM_INPUT_USD_PER_MILLION` / `LLM_OUTPUT_USD_PER_MILLION` | Token pricing for cost tracking | `0` |
 | `LLM_MAX_COST_PER_AUDIT_USD` | Hard USD budget ceiling per audit run | `0.50` |
 | `LLM_MAX_OUTPUT_TOKENS` | Output token cap per LLM request | `800` |
+| `LLM_EXTRACTION_MAX_TOKENS` | Tight output token cap for fact-extraction calls | `500` |
+| `LLM_EXTRACTION_BATCH_TOKEN_BUDGET` | Approximate input token budget per extraction batch | `1800` |
+| `LLM_EXTRACTION_CONCURRENCY` | Max concurrent fact-extraction LLM calls | `4` |
+| `LLM_DISABLE_THINKING` | Disable reasoning/thinking mode during extraction if supported | `true` |
 | `LLM_MAX_OUTPUT_TOKENS_PER_MIN` | Optional sliding-window output token limit per minute | `None` |
 | `LLM_TIMEOUT_SECONDS` | HTTP request timeout per LLM call | `90` |
 | `SEMANTIC_TOP_K` | Nearest sentence neighbors queried per claim | `5` |

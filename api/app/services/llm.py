@@ -7,7 +7,8 @@ import re
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from decimal import Decimal
 from typing import Any, Protocol, TypeVar, cast
 from urllib.error import HTTPError, URLError
@@ -23,6 +24,23 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 UsageCallback = Callable[[LLMUsage], None]
 _MAX_HTTP_RETRIES = 5
+_MAX_RETRY_WAIT_SECONDS = 60.0
+_THINKING_STATE = threading.local()
+
+
+@contextmanager
+def disable_thinking_scope(enabled: bool) -> Iterator[None]:
+    """Temporarily disable model thinking/reasoning mode on the current thread."""
+    previous = getattr(_THINKING_STATE, "disabled", False)
+    _THINKING_STATE.disabled = enabled
+    try:
+        yield
+    finally:
+        _THINKING_STATE.disabled = previous
+
+
+def _is_thinking_disabled() -> bool:
+    return bool(getattr(_THINKING_STATE, "disabled", False))
 
 
 class _LLMHTTPError(RuntimeError):
@@ -91,6 +109,8 @@ def _urlopen_json_with_retry(request: Request, timeout: int, provider_label: str
             if (exc.code == 429 or 500 <= exc.code < 600) and attempt < _MAX_HTTP_RETRIES:
                 retry_after = exc.headers.get("Retry-After") if exc.headers else None
                 delay = _retry_delay(attempt, retry_after, err_text)
+                if delay > _MAX_RETRY_WAIT_SECONDS:
+                    raise _LLMHTTPError(exc.code, exc.reason, err_text) from exc
                 logger.warning(
                     "%s HTTP %s; retrying in %.2fs (%d/%d)",
                     provider_label,
@@ -133,6 +153,7 @@ def _record_usage(
     token_cap: int,
     rate_limiter: OutputTokenRateLimiter | None,
     usage_callback: UsageCallback | None,
+    latency_seconds: float = 0.0,
 ) -> None:
     if rate_limiter is not None:
         rate_limiter.record(output_tokens or token_cap)
@@ -141,7 +162,14 @@ def _record_usage(
         + Decimal(output_tokens) * settings.llm_output_usd_per_million
     ) / Decimal(1_000_000)
     if usage_callback:
-        usage_callback(LLMUsage(input_tokens=input_tokens, output_tokens=output_tokens, cost_usd=cost))
+        usage_callback(
+            LLMUsage(
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cost_usd=cost,
+                latency_seconds=latency_seconds,
+            )
+        )
 
 
 def _complete_json_with_retries[T: BaseModel](
@@ -151,8 +179,8 @@ def _complete_json_with_retries[T: BaseModel](
     send_request: Callable[[str], str],
     error_prefix: str,
 ) -> T:
-    schema_json = json.dumps(schema.model_json_schema(), ensure_ascii=False)
-    current_prompt = f"Return one JSON object matching this schema exactly:\n{schema_json}\n\n{prompt}"
+    schema_json = json.dumps(schema.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
+    current_prompt = f"Return one compact JSON object matching this schema:\n{schema_json}\n\n{prompt}"
     last_error: Exception | None = None
     for attempt in range(3):
         try:
@@ -183,6 +211,7 @@ class OpenAICompatibleLLMClient:
         self.usage_callback = usage_callback
         self.rate_limiter = rate_limiter
         self.supports_response_format = True
+        self.supports_reasoning_effort = True
 
     def complete_json(self, system: str, prompt: str, schema: type[T], max_tokens: int | None = None) -> T:
         api_base = self.settings.llm_api_base.rstrip("/")
@@ -202,6 +231,7 @@ class OpenAICompatibleLLMClient:
         token_cap = min(max_tokens, self.settings.llm_max_output_tokens) if max_tokens is not None else self.settings.llm_max_output_tokens
 
         def send_request(current_prompt: str) -> str:
+            req_started = time.perf_counter()
             while True:
                 body: dict[str, Any] = {
                     "model": self.settings.llm_model,
@@ -213,6 +243,8 @@ class OpenAICompatibleLLMClient:
                 }
                 if self.supports_response_format:
                     body["response_format"] = {"type": "json_object"}
+                if self.supports_reasoning_effort and _is_thinking_disabled():
+                    body["reasoning_effort"] = "none"
 
                 request = Request(endpoint, data=json.dumps(body).encode(), headers=headers, method="POST")
                 if self.rate_limiter is not None:
@@ -221,8 +253,12 @@ class OpenAICompatibleLLMClient:
                     payload = _urlopen_json_with_retry(request, timeout, "LLM")
                     break
                 except _LLMHTTPError as exc:
-                    if exc.code == 400 and self.supports_response_format and "response_format" in exc.body.lower():
+                    err_lower = exc.body.lower()
+                    if exc.code == 400 and self.supports_response_format and "response_format" in err_lower:
                         self.supports_response_format = False
+                        continue
+                    if exc.code == 400 and self.supports_reasoning_effort and "reasoning" in err_lower:
+                        self.supports_reasoning_effort = False
                         continue
                     raise
 
@@ -234,6 +270,7 @@ class OpenAICompatibleLLMClient:
                 token_cap,
                 self.rate_limiter,
                 self.usage_callback,
+                latency_seconds=round(time.perf_counter() - req_started, 3),
             )
             choices = payload.get("choices", [])
             if not choices:
@@ -279,6 +316,7 @@ class AnthropicLLMClient:
         token_cap = min(max_tokens, self.settings.llm_max_output_tokens) if max_tokens is not None else self.settings.llm_max_output_tokens
 
         def send_request(current_prompt: str) -> str:
+            req_started = time.perf_counter()
             body = {
                 "model": self.settings.llm_model,
                 "system": system,
@@ -298,6 +336,7 @@ class AnthropicLLMClient:
                 token_cap,
                 self.rate_limiter,
                 self.usage_callback,
+                latency_seconds=round(time.perf_counter() - req_started, 3),
             )
             content_blocks = payload.get("content", [])
             text_parts = [b.get("text", "") for b in content_blocks if b.get("type") == "text"]

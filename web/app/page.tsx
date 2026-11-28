@@ -1,7 +1,7 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
-import { AuditWorkspace } from "@/components/audit-workspace";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -14,7 +14,7 @@ type UploadResult = {
 };
 
 export default function Home() {
-  const [upload, setUpload] = useState<UploadResult | null>(null);
+  const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -37,15 +37,13 @@ export default function Home() {
         const detail = typeof payload.detail === "string" ? payload.detail : "The upload could not be accepted.";
         throw new Error(detail);
       }
-      setUpload(payload as UploadResult);
+      const result = payload as UploadResult;
+      router.push(`/documents/${result.id}`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not reach the Prism API.");
-    } finally {
       setBusy(false);
     }
   }
-
-  if (upload) return <AuditWorkspace documentId={upload.id} />;
 
   return (
     <main className="landing-shell">

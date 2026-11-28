@@ -5,7 +5,7 @@ import * as pdfjs from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-const POLL_INTERVAL_MS = 2000;
+const POLL_INTERVAL_MS = 1000;
 const CHUNK_ROW_HEIGHT = 44;
 const CHUNK_LIST_HEIGHT = 240;
 const CHUNK_OVERSCAN = 4;
@@ -14,7 +14,20 @@ const EMPTY_EVIDENCE: Evidence[] = [];
 const TERMINAL_STATUSES = new Set(["done", "completed", "failed"]);
 pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url).toString();
 
-type AuditStatus = { status: string; stage: string; progress: number; skipped_calls?: number; error: string | null };
+type AuditStatus = {
+  status: string;
+  stage: string;
+  progress: number;
+  skipped_calls?: number;
+  error: string | null;
+  sentences_found?: number | null;
+  sentences_embedded?: number | null;
+  embedding_total?: number | null;
+  embedding_progress?: number | null;
+  extraction_batches_done?: number | null;
+  extraction_batches_total?: number | null;
+  progress_message?: string | null;
+};
 type Chunk = { id: string; sentence_id: string; segment_index: number; page_number: number; text: string; bboxes: number[][]; chunk_type: string; table_cells: { row: number; col: number; text: string; bbox: number[] }[]; table_bbox: number[] | null; header_row: number | null };
 type PageAnnotations = { page_number: number; chunks: Chunk[] };
 type Evidence = { page_number: number; bboxes: number[][]; quote: string };
@@ -37,8 +50,14 @@ export function AuditWorkspace({ documentId }: { documentId: string }) {
   const [debugOpen, setDebugOpen] = useState(false);
   const [typeFilter, setTypeFilter] = useState("all");
   const [detectorFilter, setDetectorFilter] = useState("all");
+  const annotationsCache = useRef<Map<number, PageAnnotations>>(new Map());
 
-  const showWorkspace = status?.status === "done" || status?.status === "completed";
+  const isDone = status?.status === "done" || status?.status === "completed";
+  const showWorkspace = isDone || status?.stage === "semantic";
+
+  useEffect(() => {
+    annotationsCache.current.clear();
+  }, [documentId]);
 
   useEffect(() => {
     let alive = true;
@@ -55,7 +74,14 @@ export function AuditWorkspace({ documentId }: { documentId: string }) {
           prev.stage === next.stage &&
           prev.progress === next.progress &&
           prev.skipped_calls === next.skipped_calls &&
-          prev.error === next.error
+          prev.error === next.error &&
+          prev.sentences_found === next.sentences_found &&
+          prev.sentences_embedded === next.sentences_embedded &&
+          prev.embedding_total === next.embedding_total &&
+          prev.embedding_progress === next.embedding_progress &&
+          prev.extraction_batches_done === next.extraction_batches_done &&
+          prev.extraction_batches_total === next.extraction_batches_total &&
+          prev.progress_message === next.progress_message
             ? prev
             : next,
         );
@@ -80,8 +106,8 @@ export function AuditWorkspace({ documentId }: { documentId: string }) {
 
   const fileUrl = useMemo(() => `${API_URL}/documents/${documentId}/file`, [documentId]);
 
+  // Preload PDF document as soon as documentId is known so it is ready when audit finishes
   useEffect(() => {
-    if (!showWorkspace) return;
     let alive = true;
     let loadedDoc: PDFDocumentProxy | null = null;
     const loading = pdfjs.getDocument(fileUrl);
@@ -105,23 +131,31 @@ export function AuditWorkspace({ documentId }: { documentId: string }) {
       if (loadedDoc) void loadedDoc.destroy();
       setPdfDoc(null);
     };
-  }, [fileUrl, showWorkspace]);
+  }, [fileUrl]);
 
   useEffect(() => {
-    if (!showWorkspace) return;
+    if (!showWorkspace || !debugOpen) return;
+    const cached = annotationsCache.current.get(pageNumber);
+    if (cached) {
+      setAnnotations(cached);
+      return;
+    }
     const controller = new AbortController();
     setAnnotations(null);
     fetch(`${API_URL}/documents/${documentId}/pages/${pageNumber}/annotations`, { signal: controller.signal })
       .then(async (response) => { if (!response.ok) throw new Error("Page annotations are not available yet."); return (await response.json()) as PageAnnotations; })
-      .then(setAnnotations)
+      .then((data) => {
+        annotationsCache.current.set(pageNumber, data);
+        setAnnotations(data);
+      })
       .catch((reason: unknown) => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Could not load annotations."); });
     return () => controller.abort();
-  }, [documentId, pageNumber, showWorkspace]);
+  }, [documentId, pageNumber, showWorkspace, debugOpen]);
 
   useEffect(() => {
     if (!showWorkspace) return;
     void refreshIssues().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not load issues."));
-  }, [showWorkspace, refreshIssues]);
+  }, [showWorkspace, status?.status, status?.stage, refreshIssues]);
 
   const selectedEvidence = useMemo(() => selectedIssue?.evidence ?? EMPTY_EVIDENCE, [selectedIssue]);
   const viewerPages = useMemo(
@@ -159,8 +193,8 @@ export function AuditWorkspace({ documentId }: { documentId: string }) {
 
   return (
     <main className="workspace-shell">
-      <header className="topbar"><a className="wordmark" href="/">Prism</a><div className="health-header"><span className="eyebrow">DOCUMENT HEALTH</span><strong>{health?.score ?? "—"}<small> / 100</small></strong></div><div className="run-state" aria-live="polite"><span className={`state-dot ${showWorkspace ? "is-done" : ""}`} />{showWorkspace ? (status?.skipped_calls ? `completed with ${status.skipped_calls} skipped` : "Audit complete") : status?.stage ?? "Starting audit"}</div></header>
-      {!showWorkspace ? <section className="progress-card" aria-live="polite"><p className="eyebrow">DOCUMENT INTAKE</p><h1>{status?.status === "failed" ? "This PDF needs attention" : "Reading your document"}</h1><p className="muted">{error ?? "Extracting facts and checking the document for inconsistencies."}</p><div className="progress-track"><div style={{ width: `${status?.progress ?? 4}%` }} /></div><div className="stage-list"><span className={status?.stage === "parsing" ? "active" : "complete"}>01 Parse</span><span className={status?.stage === "extracting" ? "active" : status?.stage === "checking" || showWorkspace ? "complete" : ""}>02 Extract facts</span><span className={status?.stage === "checking" ? "active" : status?.stage === "semantic" || showWorkspace ? "complete" : ""}>03 Rules</span><span className={status?.stage === "semantic" ? "active" : showWorkspace ? "complete" : ""}>04 Semantic review</span></div>{status?.status === "failed" && <a className="text-link" href="/">Choose another PDF</a>}</section> : (
+      <header className="topbar"><a className="wordmark" href="/">Prism</a><div className="health-header"><span className="eyebrow">DOCUMENT HEALTH</span><strong>{health?.score ?? "—"}<small> / 100</small></strong></div><div style={{ display: "flex", alignItems: "center", gap: 14 }}><div className="run-state" aria-live="polite"><span className={`state-dot ${isDone ? "is-done" : ""}`} />{isDone ? (status?.skipped_calls ? `completed with ${status.skipped_calls} skipped` : "Audit complete") : status?.stage === "semantic" ? "Semantic review…" : status?.progress_message ?? status?.stage ?? "Starting audit"}</div><a className="new-session-link" href="/">+ New session</a></div></header>
+      {!showWorkspace ? <section className="progress-card" aria-live="polite"><p className="eyebrow">DOCUMENT INTAKE</p><h1>{status?.status === "failed" ? "This PDF needs attention" : "Reading your document"}</h1><p className="muted">{status?.progress_message ? `${status.progress_message}…` : status?.stage === "embedding" && status.embedding_total != null ? `Embedding ${status.sentences_embedded ?? 0} of ${status.embedding_total} claim sentences (${status.embedding_progress ?? 0}%)…` : (error ?? "Extracting facts and checking the document for inconsistencies.")}</p><div className="progress-track"><div style={{ width: `${status?.progress ?? 4}%` }} /></div><div className="stage-list"><span className={status?.stage === "parsing" ? "active" : "complete"}>01 Parse</span><span className={status?.stage === "embedding" ? "active" : status?.stage === "extracting" || status?.stage === "checking" || showWorkspace ? "complete" : ""}>02 Embed</span><span className={status?.stage === "extracting" ? "active" : status?.stage === "checking" || showWorkspace ? "complete" : ""}>03 Extract facts</span><span className={status?.stage === "checking" ? "active" : showWorkspace ? "complete" : ""}>04 Rules</span><span className={status?.stage === "semantic" ? "active" : isDone ? "complete" : ""}>05 Semantic review</span></div>{status?.status === "failed" && <a className="text-link" href="/">Choose another PDF</a>}</section> : (
         <section className="audit-layout">
           <PdfViewer
             pdfDoc={pdfDoc}
@@ -242,7 +276,7 @@ const PdfViewer = memo(function PdfViewer({
           const isCurrentPage = visiblePage === pageNumber;
           return (
             <PdfPage
-              key={`${selectedIssueId ?? "page"}-${visiblePage}`}
+              key={visiblePage}
               pdf={pdfDoc}
               pdfError={pdfError}
               pageNumber={visiblePage}

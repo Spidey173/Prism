@@ -98,6 +98,9 @@ def sample_fake_response(prompt: str, schema: type[BaseModel]) -> dict[str, Any]
         table = payload.get("table")
         if isinstance(table, dict):
             facts.extend(_extract_table_facts(table))
+        for tbl in payload.get("tables", []):
+            if isinstance(tbl, dict):
+                facts.extend(_extract_table_facts(tbl))
         return {"facts": facts}
 
     if schema.__name__ == "SemanticJudgmentBatch":

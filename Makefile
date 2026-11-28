@@ -1,7 +1,18 @@
-.PHONY: up down logs migrate revision lint typecheck test test-unit eval eval-real db-local migrate-local dev-api dev-web audit-sample
+.PHONY: setup dev up down logs migrate revision lint typecheck test test-unit eval eval-real db-local migrate-local dev-api dev-web audit-sample
 
 PYTHON := $(shell if [ -x api/.venv/bin/python ]; then echo api/.venv/bin/python; else echo python3; fi)
 RUFF := $(shell if [ -x api/.venv/bin/ruff ]; then echo api/.venv/bin/ruff; else echo ruff; fi)
+
+setup:
+	@test -f .env || cp .env.example .env
+	@test -d api/.venv || python3.12 -m venv api/.venv
+	api/.venv/bin/pip install -e 'api/.[dev]'
+	cd web && npm install
+	$(MAKE) db-local
+	$(MAKE) migrate-local
+
+dev:
+	$(MAKE) -j2 dev-api dev-web
 
 up:
 	docker compose up --build
@@ -36,10 +47,10 @@ db-local:
 	PATH="$$(brew --prefix postgresql@17)/bin:$$PATH" psql -p 5433 auditor -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
 migrate-local:
-	set -a; . ./.env; set +a; cd api && alembic upgrade head
+	set -a; . ./.env; set +a; cd api && .venv/bin/alembic upgrade head
 
 dev-api:
-	set -a; . ./.env; set +a; cd api && uvicorn app.main:app --reload
+	set -a; . ./.env; set +a; cd api && .venv/bin/uvicorn app.main:app --reload
 
 dev-web:
 	cd web && npm run dev
@@ -51,4 +62,4 @@ eval-real:
 	set -a; . ./.env; set +a; $(PYTHON) eval/run_eval.py
 
 audit-sample:
-	set -a; . ./.env; set +a; cd api && python -m app.scripts.audit_sample $(ARGS)
+	set -a; . ./.env; set +a; cd api && .venv/bin/python -m app.scripts.audit_sample $(ARGS)

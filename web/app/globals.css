@@ -37,6 +37,8 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
 .health-header strong { font-family: 'DM Mono', monospace; font-size: 22px; font-weight: 500; }
 .health-header small { color: var(--muted); font-size: 11px; }
 .run-state { display: flex; align-items: center; gap: 9px; color: #657780; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.new-session-link { padding: 6px 10px; border: 1px solid var(--line); background: var(--paper-white); color: var(--ink); font-family: 'DM Mono', monospace; font-size: 10px; text-decoration: none; text-transform: uppercase; letter-spacing: .04em; }
+.new-session-link:hover { border-color: var(--red); color: var(--red); }
 .state-dot { width: 7px; height: 7px; border-radius: 50%; background: #b68d44; }
 .state-dot.is-done { background: #47806d; }
 .progress-card { width: min(620px, calc(100% - 40px)); margin: 11vh auto 0; padding: clamp(24px, 6vw, 52px); background: var(--paper-white); border: 1px solid var(--line); }

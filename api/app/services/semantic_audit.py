@@ -4,9 +4,11 @@ import hashlib
 import json
 import re
 from collections import defaultdict
-from typing import Any, cast
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 from uuid import UUID
 
+import numpy as np
 import structlog
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -16,7 +18,7 @@ from app.models.audit import AuditRun, Issue, IssueEvidence, Page, SemanticVerdi
 from app.schemas.semantic import SemanticJudgmentBatch, SemanticPairInput
 from app.services.cost_control import AuditCostLimitReached
 from app.services.fact_extraction import budgeted_client
-from app.services.llm import LLMClient, OutputTokenRateLimiter
+from app.services.llm import FakeLLMClient, LLMClient, OutputTokenRateLimiter
 from app.services.semantic_candidates import (
     CandidateClaim,
     CandidatePair,
@@ -97,33 +99,30 @@ def fetch_candidate_pairs(db: Session, document_id: UUID, settings: Settings, ru
         .where(TextChunk.document_id == document_id, TextChunk.chunk_type == "sentence", TextChunk.embedding.is_not(None))
         .order_by(Page.page_number, TextChunk.chunk_index)
     ).all()
-    eligible = [(chunk, page_number) for chunk, page_number in rows if is_claim_like(chunk.text)]
+    eligible = [(chunk, page_number) for chunk, page_number in rows if is_claim_like(chunk.text) and chunk.embedding is not None]
     claims = {chunk.id: _claim(chunk, page_number) for chunk, page_number in eligible}
     nearest: dict[UUID, list[tuple[CandidateClaim, float]]] = {}
-    for chunk, _page_number in eligible:
-        if chunk.embedding is None:
-            continue
-        distance = TextChunk.embedding.cosine_distance(chunk.embedding).label("cosine_distance")
-        neighbors = cast(
-            list[tuple[TextChunk, int, float]],
-            db.execute(
-                select(TextChunk, Page.page_number, distance)
-                .join(Page, TextChunk.page_id == Page.id)
-                .where(
-                    TextChunk.document_id == document_id,
-                    TextChunk.chunk_type == "sentence",
-                    TextChunk.embedding.is_not(None),
-                    TextChunk.id != chunk.id,
-                    TextChunk.sentence_id != chunk.sentence_id,
-                )
-                .order_by(distance)
-                .limit(settings.semantic_top_k)
-            ).all(),
-        )
-        nearest[chunk.id] = [
-            (_claim(candidate, candidate_page), max(-1.0, min(1.0, 1.0 - float(cosine_distance))))
-            for candidate, candidate_page, cosine_distance in neighbors
-        ]
+    if len(eligible) > 1:
+        vectors = np.asarray([chunk.embedding for chunk, _page in eligible], dtype=np.float32)
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        normalized = vectors / norms
+        sim_matrix = normalized @ normalized.T
+        top_k = max(0, settings.semantic_top_k)
+        claim_list = [claims[chunk.id] for chunk, _page in eligible]
+        for idx, claim in enumerate(claim_list):
+            sims = sim_matrix[idx]
+            ranked_indices = np.argsort(-sims)
+            picked: list[tuple[CandidateClaim, float]] = []
+            for cand_idx in ranked_indices:
+                cand = claim_list[int(cand_idx)]
+                if cand.id == claim.id or cand.sentence_id == claim.sentence_id:
+                    continue
+                score = max(-1.0, min(1.0, float(sims[int(cand_idx)])))
+                picked.append((cand, score))
+                if len(picked) >= top_k:
+                    break
+            nearest[claim.id] = picked
     return generate_candidate_pairs(
         nearest,
         claims,
@@ -240,21 +239,39 @@ def run_semantic_audit(
     uncached_pairs = [pair for pair in pairs if _pair_hash(pair) not in cached]
     client = llm_client or budgeted_client(db, run, settings, rate_limiter=rate_limiter)
     cost_limited = False
-    for offset in range(0, len(uncached_pairs), _BATCH_SIZE):
-        batch = uncached_pairs[offset:offset + _BATCH_SIZE]
-        try:
-            response = judge_batch(client, batch)
-        except AuditCostLimitReached:
+    batches = [uncached_pairs[offset:offset + _BATCH_SIZE] for offset in range(0, len(uncached_pairs), _BATCH_SIZE)]
+
+    def _call_batch(batch: list[CandidatePair]) -> SemanticJudgmentBatch:
+        return judge_batch(client, batch)
+
+    responses: list[SemanticJudgmentBatch | BaseException] = []
+    if len(batches) > 1 and not isinstance(client, FakeLLMClient):
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [pool.submit(_call_batch, batch) for batch in batches]
+            for fut in futures:
+                try:
+                    responses.append(fut.result())
+                except Exception as exc:
+                    responses.append(exc)
+    else:
+        for batch in batches:
+            try:
+                responses.append(_call_batch(batch))
+            except Exception as exc:
+                responses.append(exc)
+
+    for offset_idx, outcome in enumerate(responses):
+        if isinstance(outcome, AuditCostLimitReached):
             cost_limited = True
             logger.warning("audit_llm_cost_limit_reached", document_id=str(document_id), stage="semantic")
-            break
-        except Exception as exc:
+            continue
+        if isinstance(outcome, BaseException):
             run.skipped_calls = (run.skipped_calls or 0) + 1
             db.commit()
-            logger.warning("semantic_batch_skipped", document_id=str(document_id), offset=offset, error=str(exc))
+            logger.warning("semantic_batch_skipped", document_id=str(document_id), offset=offset_idx * _BATCH_SIZE, error=str(outcome))
             continue
-        cache = _persist_judgment_cache(db, response.judgments)
-        for judgment in response.judgments:
+        cache = _persist_judgment_cache(db, outcome.judgments)
+        for judgment in outcome.judgments:
             row = cache.get(judgment.pair_hash)
             if row:
                 results[judgment.pair_hash] = _record_from_cache(row)

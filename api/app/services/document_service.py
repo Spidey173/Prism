@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
+import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
-from functools import lru_cache
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import structlog
 from fastapi import HTTPException, UploadFile, status
-from sqlalchemy import delete, func, update
+from sqlalchemy import delete, func, insert, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -28,19 +31,51 @@ from app.repositories.documents import (
 from app.schemas.documents import AuditStatus, ChunkAnnotation, DocumentCreated, PageAnnotations
 from app.services.llm import LLMClient
 from app.services.pdf_parser import ScannedPdfError, parse_pdf
+from app.services.semantic_candidates import select_claim_segment_indices
 
 logger = structlog.get_logger(__name__)
 
+_EMBED_LOCK = threading.Lock()
+_EMBED_MODELS: dict[tuple[str, int], Any] = {}
+_AUDIT_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="prism-audit")
 
-@lru_cache(maxsize=2)
-def _get_embedding_model(model_name: str) -> Any:
-    from fastembed import TextEmbedding
 
-    threads = min(2, os.cpu_count() or 2)
-    try:
-        return TextEmbedding(model_name=model_name, threads=threads, local_files_only=True)
-    except Exception:
-        return TextEmbedding(model_name=model_name, threads=threads)
+def _get_embedding_model(model_name: str, max_length: int = 128) -> Any:
+    key = (model_name, max_length)
+    model = _EMBED_MODELS.get(key)
+    if model is not None:
+        return model
+    with _EMBED_LOCK:
+        model = _EMBED_MODELS.get(key)
+        if model is not None:
+            return model
+        from fastembed import TextEmbedding
+
+        threads = min(4, os.cpu_count() or 2)
+        try:
+            model = TextEmbedding(model_name=model_name, threads=threads, local_files_only=True)
+        except Exception:
+            model = TextEmbedding(model_name=model_name, threads=threads)
+        tokenizer = getattr(getattr(model, "model", None), "tokenizer", None)
+        if tokenizer is not None:
+            truncation = tokenizer.truncation or {}
+            tokenizer.enable_truncation(
+                max_length=max_length,
+                direction=truncation.get("direction", "right"),
+            )
+        _EMBED_MODELS[key] = model
+        return model
+
+
+async def process_document_off_loop(
+    document_id: uuid.UUID,
+    audit_run_id: uuid.UUID | None = None,
+) -> None:
+    loop = asyncio.get_running_loop()
+    await loop.run_in_executor(
+        _AUDIT_EXECUTOR,
+        partial(process_document, document_id, audit_run_id=audit_run_id),
+    )
 
 
 def _response_for_existing(db: Session, document: Document, data: bytes) -> DocumentCreated:
@@ -144,10 +179,11 @@ def process_document(
         run.stage_timings = {}
         db.commit()
 
+        settings = get_settings()
         stage_timings: dict[str, Any] = {}
         stage_started = time.perf_counter()
         pdf_bytes = Path(document.storage_path).read_bytes()
-        parsed = parse_pdf(pdf_bytes, max_pages=get_settings().max_pdf_pages)
+        parsed = parse_pdf(pdf_bytes, max_pages=settings.max_pdf_pages)
         db.execute(delete(TextChunk).where(TextChunk.document_id == document_id))
         db.execute(delete(Page).where(Page.document_id == document_id))
         page_models = [
@@ -176,44 +212,73 @@ def process_document(
         )
 
         stage_started = time.perf_counter()
+        selected_indices, sentences_found = select_claim_segment_indices(parsed.segments)
+        embedding_total = len(selected_indices)
         run.stage = "embedding"
-        run.progress = 35
+        run.progress = 35 if embedding_total > 0 else 54
+        stage_timings["sentences_found"] = sentences_found
+        stage_timings["embedding_total"] = embedding_total
+        stage_timings["sentences_embedded"] = 0
         run.stage_timings = {**run.stage_timings, **stage_timings}
         db.commit()
 
-        model = _get_embedding_model(get_settings().fastembed_model)
-        texts = [segment.text for segment in parsed.segments]
-        order = sorted(range(len(texts)), key=lambda index: len(texts[index]))
-        ordered_embeddings = list(model.embed([texts[index] for index in order], batch_size=32))
-        embeddings: list[Any] = [None] * len(texts)
-        for position, original_index in enumerate(order):
-            embeddings[original_index] = ordered_embeddings[position]
+        embed_started = time.perf_counter()
+        embeddings_by_idx: dict[int, list[float]] = {}
+        if selected_indices:
+            model = _get_embedding_model(settings.embedding_model, max_length=128)
+            order = sorted(selected_indices, key=lambda index: len(parsed.segments[index].text))
+            sorted_texts = [parsed.segments[index].text for index in order]
+            last_reported = 0
+            for pos, embedding in enumerate(model.embed(sorted_texts, batch_size=64), start=1):
+                original_index = order[pos - 1]
+                embeddings_by_idx[original_index] = (
+                    embedding.tolist() if hasattr(embedding, "tolist") else [float(value) for value in embedding]
+                )
+                if embedding_total > 64 and pos < embedding_total and pos - last_reported >= 64:
+                    last_reported = pos
+                    run.progress = 35 + int(19 * pos / embedding_total)
+                    stage_timings["sentences_embedded"] = pos
+                    run.stage_timings = {**run.stage_timings, **stage_timings}
+                    db.commit()
+        embed_seconds = round(time.perf_counter() - embed_started, 3)
+        sentences_embedded = len(embeddings_by_idx)
+
         chunk_counts: dict[int, int] = {}
-        chunks: list[TextChunk] = []
-        for segment, embedding in zip(parsed.segments, embeddings, strict=True):
+        chunk_rows: list[dict[str, Any]] = []
+        for index, segment in enumerate(parsed.segments):
             page_index = chunk_counts.get(segment.page_number, 0)
             chunk_counts[segment.page_number] = page_index + 1
-            vector = embedding.tolist() if hasattr(embedding, "tolist") else [float(value) for value in embedding]
-            chunks.append(
-                TextChunk(
-                    document_id=document_id,
-                    page_id=page_ids[segment.page_number],
-                    chunk_index=page_index,
-                    sentence_id=segment.sentence_id,
-                    segment_index=segment.segment_index,
-                    chunk_type=segment.chunk_type,
-                    text=segment.text,
-                    bboxes=segment.bboxes,
-                    table_cells=segment.table_cells,
-                    table_bbox=segment.table_bbox,
-                    header_row=segment.header_row,
-                    embedding=vector,
-                )
+            chunk_rows.append(
+                {
+                    "id": uuid.uuid4(),
+                    "document_id": document_id,
+                    "page_id": page_ids[segment.page_number],
+                    "chunk_index": page_index,
+                    "sentence_id": segment.sentence_id,
+                    "segment_index": segment.segment_index,
+                    "chunk_type": segment.chunk_type,
+                    "text": segment.text,
+                    "bboxes": segment.bboxes,
+                    "table_cells": segment.table_cells,
+                    "table_bbox": segment.table_bbox,
+                    "header_row": segment.header_row,
+                    "embedding": embeddings_by_idx.get(index),
+                }
             )
-        db.add_all(chunks)
+        insert_started = time.perf_counter()
+        if chunk_rows:
+            db.execute(insert(TextChunk), chunk_rows)
+        db.commit()
+        insert_seconds = round(time.perf_counter() - insert_started, 3)
+
         embedding_seconds = round(time.perf_counter() - stage_started, 3)
+        stage_timings["sentences_embedded"] = sentences_embedded
+        stage_timings["embed_seconds"] = embed_seconds
+        stage_timings["insert_seconds"] = insert_seconds
         stage_timings["embedding_seconds"] = embedding_seconds
         stage_timings["ingestion_seconds"] = round(parsing_seconds + embedding_seconds, 3)
+        run.stage = "extracting"
+        run.progress = 55
         run.stage_timings = {**run.stage_timings, **stage_timings}
         db.commit()
         logger.info(
@@ -222,17 +287,17 @@ def process_document(
             audit_run_id=str(run.id),
             stage="embedding",
             duration_seconds=embedding_seconds,
-            chunks=len(chunks),
+            sentences_found=sentences_found,
+            sentences_embedded=sentences_embedded,
+            embed_seconds=embed_seconds,
+            insert_seconds=insert_seconds,
+            chunks=len(chunk_rows),
         )
 
         stage_started = time.perf_counter()
-        run.stage = "extracting"
-        run.progress = 55
-        db.commit()
         from app.services.fact_extraction import extract_facts
         from app.services.llm import OutputTokenRateLimiter
 
-        settings = get_settings()
         rate_limiter = (
             OutputTokenRateLimiter(settings.llm_max_output_tokens_per_min)
             if settings.llm_max_output_tokens_per_min and settings.llm_max_output_tokens_per_min > 0
@@ -264,7 +329,10 @@ def process_document(
         run_deterministic_checks(db, run, document_id)
         deterministic_checks_seconds = round(time.perf_counter() - stage_started, 3)
         stage_timings["deterministic_checks_seconds"] = deterministic_checks_seconds
+        run.stage = "semantic"
+        run.progress = 92
         run.stage_timings = {**run.stage_timings, **stage_timings}
+        db.commit()
         logger.info(
             "audit_stage_completed",
             document_id=str(document_id),
@@ -274,9 +342,6 @@ def process_document(
         )
 
         stage_started = time.perf_counter()
-        run.stage = "semantic"
-        run.progress = 92
-        db.commit()
         from app.services.semantic_audit import run_semantic_audit
 
         run_semantic_audit(db, run, document_id, settings, llm_client=shared_client, rate_limiter=rate_limiter)
@@ -308,7 +373,7 @@ def process_document(
             "document_audit_completed",
             document_id=str(document_id),
             audit_run_id=str(run.id),
-            chunks=len(chunks),
+            chunks=len(chunk_rows),
             total_seconds=round(time.perf_counter() - started, 3),
             slowest_stage=slowest_stage,
             timings=stage_timings,
@@ -356,6 +421,25 @@ def read_status(db: Session, document_id: uuid.UUID) -> AuditStatus:
     run = latest_run(db, document_id)
     if run is None:
         raise HTTPException(status_code=404, detail="Audit run not found.")
+    timings = run.stage_timings or {}
+    sentences_found = timings.get("sentences_found")
+    sentences_embedded = timings.get("sentences_embedded")
+    embedding_total = timings.get("embedding_total")
+    embedding_progress: int | None = None
+    if isinstance(embedding_total, int):
+        if embedding_total == 0:
+            embedding_progress = 100 if run.stage != "parsing" else 0
+        elif isinstance(sentences_embedded, int):
+            embedding_progress = min(100, int(100 * sentences_embedded / embedding_total))
+    extraction_batches_done = timings.get("extraction_batches_done")
+    extraction_batches_total = timings.get("extraction_batches_total")
+    progress_message: str | None = None
+    if run.stage == "extracting" and isinstance(extraction_batches_total, int):
+        done = extraction_batches_done if isinstance(extraction_batches_done, int) else 0
+        progress_message = f"extracted {done}/{extraction_batches_total} batches"
+    elif run.stage == "embedding" and isinstance(embedding_total, int):
+        done = sentences_embedded if isinstance(sentences_embedded, int) else 0
+        progress_message = f"embedded {done}/{embedding_total} claims"
     return AuditStatus(
         document_id=document_id,
         audit_run_id=run.id,
@@ -364,6 +448,13 @@ def read_status(db: Session, document_id: uuid.UUID) -> AuditStatus:
         progress=run.progress,
         skipped_calls=run.skipped_calls,
         error=run.error,
+        sentences_found=sentences_found if isinstance(sentences_found, int) else None,
+        sentences_embedded=sentences_embedded if isinstance(sentences_embedded, int) else None,
+        embedding_total=embedding_total if isinstance(embedding_total, int) else None,
+        embedding_progress=embedding_progress,
+        extraction_batches_done=extraction_batches_done if isinstance(extraction_batches_done, int) else None,
+        extraction_batches_total=extraction_batches_total if isinstance(extraction_batches_total, int) else None,
+        progress_message=progress_message,
     )
 
 

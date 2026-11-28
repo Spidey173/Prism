@@ -9,8 +9,8 @@
 ## Audit Pipeline Stages
 
 1. **Parsing (`parsing`)**: `pdf_parser.py` extracts tables (`PyMuPDF` `find_tables()` with `lines_strict` fallback) and sentences (`pysbd`), storing normalized `[x0, y0, x1, y1]` coordinates (`0–1`, top-left origin). PDFs with no text layer raise `ScannedPdfError`.
-2. **Embedding (`embedding`)**: `document_service.py` embeds segments locally using cached `FastEmbed` (`BAAI/bge-small-en-v1.5`, length-sorted `batch_size=32`) and writes `TextChunk` rows.
-3. **Fact Extraction (`extracting`)**: `fact_extraction.py` batches numeric/date-containing sentences and tables (stripping bbox float arrays from table prompts) through `BudgetedLLMClient` and normalizes values (`value_normalization.py`).
+2. **Embedding (`embedding`)**: `document_service.py` embeds unique claim-like sentences locally using a lazy singleton `FastEmbed` (`BAAI/bge-small-en-v1.5`, length-sorted `batch_size=64`, `max_length=128`) and bulk-inserts `TextChunk` rows (nullable `embedding` for non-claim/table/header/duplicate chunks).
+3. **Fact Extraction (`extracting`)**: `fact_extraction.py` packs numeric/date sentences and tables into token-budgeted batches, runs bounded concurrent calls (`LLM_EXTRACTION_CONCURRENCY`, compact JSON, thinking disabled when supported) through `BudgetedLLMClient`, and normalizes values (`value_normalization.py`).
 4. **Deterministic Checks (`checking`)**: `services/checks/` runs 4 pure-Python rules: `same_metric_conflict`, `sum_mismatch`, `percent_mismatch`, and `date_order`.
 5. **Semantic Review (`semantic`)**: `semantic_audit.py` retrieves top-k cosine neighbors from `pgvector`, filters deterministic/nearby/weak pairs, checks `semantic_verdict_cache`, and judges remaining pairs with the LLM.
 
