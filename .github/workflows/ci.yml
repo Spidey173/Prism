@@ -31,13 +31,18 @@ jobs:
           cd api
           ruff check .
 
+      - name: Typecheck with Mypy
+        run: |
+          cd api
+          mypy app
+
       - name: Run Pytest Suite
         env:
           LLM_PROVIDER: fake
           DATABASE_URL: sqlite:///:memory:
         run: |
           cd api
-          pytest tests/test_checks tests/test_value_normalization.py tests/test_semantic_candidates.py tests/test_llm.py tests/test_retry_and_skip.py -v
+          pytest tests/test_checks tests/test_value_normalization.py tests/test_semantic_candidates.py tests/test_llm.py tests/test_retry_and_skip.py tests/test_pdf_parser.py tests/test_semantic_judge.py tests/test_eval_matching.py -v
 
   test-web:
     name: Build & Verify Web UI
@@ -56,7 +61,12 @@ jobs:
       - name: Install dependencies
         run: |
           cd web
-          npm install
+          npm ci
+
+      - name: Typecheck Web App
+        run: |
+          cd web
+          npm run typecheck
 
       - name: Build Web App
         run: |
