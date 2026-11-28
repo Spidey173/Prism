@@ -84,12 +84,12 @@ def _build_01_phase2() -> None:
     _write_manifest(
         "01_phase2_planted_errors",
         [
-            {"type": "same_metric_conflict", "page": 1, "pages": [1], "snippet": "$1.5M"},
-            {"type": "percent_mismatch", "page": 1, "pages": [1], "snippet": "30%"},
-            {"type": "date_order", "page": 1, "pages": [1], "snippet": "April 30, 2025"},
-            {"type": "sum_mismatch", "page": 2, "pages": [2], "snippet": "100"},
-            {"type": "semantic_contradiction", "page": 3, "pages": [3, 4], "snippet": "renewed"},
-            {"type": "semantic_contradiction", "page": 3, "pages": [3, 4], "snippet": "notice"},
+            {"type": "same_metric_conflict", "page": 1, "pages": [1], "snippet": "$1.5M", "required_snippets": ["revenue", "FY2025", "$1.5M", "$1.2M"]},
+            {"type": "percent_mismatch", "page": 1, "pages": [1], "snippet": "30%", "required_snippets": ["20.0%", "30%"]},
+            {"type": "date_order", "page": 1, "pages": [1], "snippet": "April 30, 2025", "required_snippets": ["May 1, 2025", "April 30, 2025"]},
+            {"type": "sum_mismatch", "page": 2, "pages": [2], "snippet": "100", "required_snippets": ["90", "100"]},
+            {"type": "semantic_contradiction", "page": 3, "pages": [3, 4], "snippet": "renewed", "required_snippets": ["may be renewed", "cannot be renewed"]},
+            {"type": "semantic_contradiction", "page": 3, "pages": [3, 4], "snippet": "notice", "required_snippets": ["written notice", "without giving any prior notice"]},
         ],
         notes="Reused samples/phase2_planted_errors.pdf with 5 planted error types and 2 semantic near-miss decoys.",
     )
@@ -127,8 +127,8 @@ def _build_02_balance_sheet() -> None:
         "02_balance_sheet_subtotals",
         render,
         [
-            {"type": "sum_mismatch", "page": 1, "pages": [1], "snippet": "280"},
-            {"type": "same_metric_conflict", "page": 1, "pages": [1, 2], "snippet": "$42.5M"},
+            {"type": "sum_mismatch", "page": 1, "pages": [1], "snippet": "280", "required_snippets": ["250", "280"]},
+            {"type": "same_metric_conflict", "page": 1, "pages": [1, 2], "snippet": "$42.5M", "required_snippets": ["operating income", "FY2024", "$42.5M", "$38.0M"]},
         ],
         notes="Multi-subtotal table (one wrong, one clean decoy) + cross-page metric conflict + different-period decoy.",
     )
@@ -160,8 +160,8 @@ def _build_03_growth_metrics() -> None:
         "03_growth_metrics",
         render,
         [
-            {"type": "percent_mismatch", "page": 1, "pages": [1], "snippet": "40%"},
-            {"type": "percent_mismatch", "page": 2, "pages": [2], "snippet": "10%"},
+            {"type": "percent_mismatch", "page": 1, "pages": [1], "snippet": "40%", "required_snippets": ["25.0%", "40%"]},
+            {"type": "percent_mismatch", "page": 2, "pages": [2], "snippet": "10%", "required_snippets": ["25.0%", "10%"]},
         ],
         notes="Prose and table percentage mismatches alongside valid percentage decoys.",
     )
@@ -185,8 +185,8 @@ def _build_04_project_schedule() -> None:
         "04_project_schedule",
         render,
         [
-            {"type": "date_order", "page": 1, "pages": [1], "snippet": "May 20, 2025"},
-            {"type": "date_order", "page": 2, "pages": [2], "snippet": "2026-02-15"},
+            {"type": "date_order", "page": 1, "pages": [1], "snippet": "May 20, 2025", "required_snippets": ["June 15, 2025", "May 20, 2025"]},
+            {"type": "date_order", "page": 2, "pages": [2], "snippet": "2026-02-15", "required_snippets": ["2026-04-01", "2026-02-15"]},
         ],
         notes="Two reversed start/end date pairs (named month and ISO formats) plus one valid timeline decoy.",
     )
@@ -212,7 +212,7 @@ def _build_05_cross_page_metrics() -> None:
         "05_cross_page_metrics",
         render,
         [
-            {"type": "same_metric_conflict", "page": 1, "pages": [1, 2], "snippet": "18,500"},
+            {"type": "same_metric_conflict", "page": 1, "pages": [1, 2], "snippet": "18,500", "required_snippets": ["active users", "Q3 2025", "18,500", "14,200"]},
         ],
         notes="Cross-page conflict on Q3 2025 active users, plus Q2 2025 period decoy and matching churn rate decoy.",
     )
@@ -238,8 +238,8 @@ def _build_06_policy_contradictions() -> None:
         "06_policy_contradictions",
         render,
         [
-            {"type": "semantic_contradiction", "page": 1, "pages": [1, 2], "snippet": "production databases"},
-            {"type": "semantic_contradiction", "page": 1, "pages": [1, 2], "snippet": "critical"},
+            {"type": "semantic_contradiction", "page": 1, "pages": [1, 2], "snippet": "production databases", "required_snippets": ["production databases", "prohibited from", "may freely"]},
+            {"type": "semantic_contradiction", "page": 1, "pages": [1, 2], "snippet": "critical", "required_snippets": ["critical", "within two hours", "before the next business day"]},
         ],
         notes="Two cross-page semantic contradictions and two near-miss policy exceptions (employees vs contractors; public vs internal).",
     )
@@ -290,8 +290,8 @@ def _build_07_edge_cases() -> None:
         "07_borderless_and_edge_cases",
         render,
         [
-            {"type": "sum_mismatch", "page": 1, "pages": [1], "snippet": "90"},
-            {"type": "semantic_contradiction", "page": 1, "pages": [1], "snippet": "refunds"},
+            {"type": "sum_mismatch", "page": 1, "pages": [1], "snippet": "90", "required_snippets": ["70", "90"]},
+            {"type": "semantic_contradiction", "page": 1, "pages": [1], "snippet": "refunds", "required_snippets": ["allowed within", "no refunds"]},
         ],
         notes="Stress test: unruled borderless table error, short same-page contradiction, 0.5% rounding tolerance decoy, and $2.5M vs $2,500,000 scale decoy.",
     )

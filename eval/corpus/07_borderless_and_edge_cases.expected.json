@@ -9,7 +9,11 @@
       "pages": [
         1
       ],
-      "snippet": "90"
+      "snippet": "90",
+      "required_snippets": [
+        "70",
+        "90"
+      ]
     },
     {
       "type": "semantic_contradiction",
@@ -17,7 +21,11 @@
       "pages": [
         1
       ],
-      "snippet": "refunds"
+      "snippet": "refunds",
+      "required_snippets": [
+        "allowed within",
+        "no refunds"
+      ]
     }
   ]
 }

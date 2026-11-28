@@ -9,7 +9,11 @@
       "pages": [
         1
       ],
-      "snippet": "280"
+      "snippet": "280",
+      "required_snippets": [
+        "250",
+        "280"
+      ]
     },
     {
       "type": "same_metric_conflict",
@@ -18,7 +22,13 @@
         1,
         2
       ],
-      "snippet": "$42.5M"
+      "snippet": "$42.5M",
+      "required_snippets": [
+        "operating income",
+        "FY2024",
+        "$42.5M",
+        "$38.0M"
+      ]
     }
   ]
 }

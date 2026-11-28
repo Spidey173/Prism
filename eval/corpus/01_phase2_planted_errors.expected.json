@@ -9,7 +9,13 @@
       "pages": [
         1
       ],
-      "snippet": "$1.5M"
+      "snippet": "$1.5M",
+      "required_snippets": [
+        "revenue",
+        "FY2025",
+        "$1.5M",
+        "$1.2M"
+      ]
     },
     {
       "type": "percent_mismatch",
@@ -17,7 +23,11 @@
       "pages": [
         1
       ],
-      "snippet": "30%"
+      "snippet": "30%",
+      "required_snippets": [
+        "20.0%",
+        "30%"
+      ]
     },
     {
       "type": "date_order",
@@ -25,7 +35,11 @@
       "pages": [
         1
       ],
-      "snippet": "April 30, 2025"
+      "snippet": "April 30, 2025",
+      "required_snippets": [
+        "May 1, 2025",
+        "April 30, 2025"
+      ]
     },
     {
       "type": "sum_mismatch",
@@ -33,7 +47,11 @@
       "pages": [
         2
       ],
-      "snippet": "100"
+      "snippet": "100",
+      "required_snippets": [
+        "90",
+        "100"
+      ]
     },
     {
       "type": "semantic_contradiction",
@@ -42,7 +60,11 @@
         3,
         4
       ],
-      "snippet": "renewed"
+      "snippet": "renewed",
+      "required_snippets": [
+        "may be renewed",
+        "cannot be renewed"
+      ]
     },
     {
       "type": "semantic_contradiction",
@@ -51,7 +73,11 @@
         3,
         4
       ],
-      "snippet": "notice"
+      "snippet": "notice",
+      "required_snippets": [
+        "written notice",
+        "without giving any prior notice"
+      ]
     }
   ]
 }

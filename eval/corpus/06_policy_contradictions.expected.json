@@ -10,7 +10,12 @@
         1,
         2
       ],
-      "snippet": "production databases"
+      "snippet": "production databases",
+      "required_snippets": [
+        "production databases",
+        "prohibited from",
+        "may freely"
+      ]
     },
     {
       "type": "semantic_contradiction",
@@ -19,7 +24,12 @@
         1,
         2
       ],
-      "snippet": "critical"
+      "snippet": "critical",
+      "required_snippets": [
+        "critical",
+        "within two hours",
+        "before the next business day"
+      ]
     }
   ]
 }

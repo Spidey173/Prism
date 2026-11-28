@@ -9,7 +9,11 @@
       "pages": [
         1
       ],
-      "snippet": "40%"
+      "snippet": "40%",
+      "required_snippets": [
+        "25.0%",
+        "40%"
+      ]
     },
     {
       "type": "percent_mismatch",
@@ -17,7 +21,11 @@
       "pages": [
         2
       ],
-      "snippet": "10%"
+      "snippet": "10%",
+      "required_snippets": [
+        "25.0%",
+        "10%"
+      ]
     }
   ]
 }

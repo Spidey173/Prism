@@ -9,7 +9,11 @@
       "pages": [
         1
       ],
-      "snippet": "May 20, 2025"
+      "snippet": "May 20, 2025",
+      "required_snippets": [
+        "June 15, 2025",
+        "May 20, 2025"
+      ]
     },
     {
       "type": "date_order",
@@ -17,7 +21,11 @@
       "pages": [
         2
       ],
-      "snippet": "2026-02-15"
+      "snippet": "2026-02-15",
+      "required_snippets": [
+        "2026-04-01",
+        "2026-02-15"
+      ]
     }
   ]
 }

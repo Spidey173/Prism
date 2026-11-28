@@ -33,10 +33,10 @@ from app.services.checks import (  # noqa: E402
 from app.services.checks.types import FactRecord  # noqa: E402
 from app.services.cost_control import AuditCostLimitReached, BudgetedLLMClient  # noqa: E402
 from app.services.document_service import _get_embedding_model  # noqa: E402
-from app.services.fact_extraction import _SYSTEM, _chunk_payload, _delimited_payload  # noqa: E402
+from app.services.fact_extraction import _HAS_LETTERS, _SYSTEM, _delimited_payload, _pack_token_batches  # noqa: E402
 from app.services.llm import FakeLLMClient, LLMClient, build_llm_client  # noqa: E402
 from app.services.pdf_parser import ParsedSegment, parse_pdf  # noqa: E402
-from app.services.semantic_audit import judge_batch  # noqa: E402
+from app.services.semantic_audit import _ground_conflicting_spans, judge_batch  # noqa: E402
 from app.services.semantic_candidates import (  # noqa: E402
     CandidateClaim,
     generate_candidate_pairs,
@@ -154,7 +154,7 @@ def _audit_pdf(pdf_path: Path, embedder: TextEmbedding, settings: Settings, fake
             tables.append(ch)
         elif ch.chunk_type != "table" and ch.sentence_id not in seen:
             seen.add(ch.sentence_id)
-            if contains_number_or_date(ch.text):
+            if contains_number_or_date(ch.text) and _HAS_LETTERS.search(ch.text):
                 candidates.append(ch)
 
     by_id = {ch.id: ch for ch in chunks}
@@ -174,17 +174,42 @@ def _audit_pdf(pdf_path: Path, embedder: TextEmbedding, settings: Settings, fake
                 bboxes=ch.bboxes, scale=norm.scale if norm.scale != "units" else ex.scale, chunk_type=ch.chunk_type, table_row=ex.table_row, table_col=ex.table_col,
             ))
 
+    token_budget = max(400, getattr(settings, "llm_extraction_batch_token_budget", 1800))
+    sentence_batches = _pack_token_batches([(c, c.page_number) for c in candidates], token_budget=token_budget, max_items=20)
+    table_batches = _pack_token_batches([(t, t.page_number) for t in tables], token_budget=token_budget, max_items=6)
     try:
-        for i in range(0, len(candidates), 16):
-            _collect(client.complete_json(_SYSTEM, _delimited_payload({"sentences": [_chunk_payload(c, c.page_number) for c in candidates[i : i + 16]]}), FactExtractionResponse))  # type: ignore[arg-type]
-        for tbl in tables:
-            _collect(client.complete_json(_SYSTEM, _delimited_payload({"table": _chunk_payload(tbl, tbl.page_number)}), FactExtractionResponse))  # type: ignore[arg-type]
+        for batch in sentence_batches:
+            _collect(client.complete_json(_SYSTEM, _delimited_payload({"sentences": [p for _c, _p, p in batch]}), FactExtractionResponse))
+        for batch in table_batches:
+            payload = {"table": batch[0][2]} if len(batch) == 1 else {"tables": [p for _c, _p, p in batch]}
+            _collect(client.complete_json(_SYSTEM, _delimited_payload(payload), FactExtractionResponse))
     except AuditCostLimitReached:
         pass
 
     det_tokens, det_cost = usage["tokens"], float(usage["cost"])
     findings = [*detect_same_metric_conflict(facts), *detect_sum_mismatch(facts), *detect_percent_mismatch(facts), *detect_date_order(facts)]
-    det_issues = [PredictedIssue(f.issue_type, f.detector, sorted({e.page_number for e in f.evidence}), " | ".join([f.title, f.explanation, *(e.quote for e in f.evidence), *(e.raw_value or "" for e in f.evidence)])) for f in findings]
+    det_issues = [
+        PredictedIssue(
+            f.issue_type,
+            f.detector,
+            sorted({e.page_number for e in f.evidence}),
+            " | ".join(
+                filter(
+                    None,
+                    [
+                        f.title,
+                        f.explanation,
+                        *(e.subject for e in f.evidence),
+                        *(e.metric for e in f.evidence),
+                        *(e.period or "" for e in f.evidence),
+                        *(e.quote for e in f.evidence),
+                        *(e.raw_value or "" for e in f.evidence),
+                    ],
+                )
+            ),
+        )
+        for f in findings
+    ]
     covered = {frozenset((a.chunk_id, b.chunk_id)) for f in findings for i, a in enumerate(f.evidence) for b in f.evidence[i + 1 :] if a.chunk_id != b.chunk_id}
 
     claims = {ch.id: CandidateClaim(ch.id, ch.page_number, ch.chunk_index, ch.sentence_id, ch.text) for ch in chunks if ch.id in emb_by_id and ch.chunk_type == "sentence" and is_claim_like(ch.text)}
@@ -199,7 +224,8 @@ def _audit_pdf(pdf_path: Path, embedder: TextEmbedding, settings: Settings, fake
     for pair in pairs:
         h = hashlib.sha256(json.dumps(sorted(" ".join(t.split()) for t in (pair.left.text, pair.right.text)), ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
         if (j := verdicts.get(h)) and j.verdict == "contradiction":
-            sem_issues.append(PredictedIssue("semantic_contradiction", "llm_pair", sorted({pair.left.page_number, pair.right.page_number}), " | ".join(filter(None, [j.reason, j.conflicting_span_a, j.conflicting_span_b, pair.left.text, pair.right.text]))))
+            sa, sb = _ground_conflicting_spans(j.conflicting_span_a, j.conflicting_span_b, pair.left.text, pair.right.text)
+            sem_issues.append(PredictedIssue("semantic_contradiction", "llm_pair", sorted({pair.left.page_number, pair.right.page_number}), " | ".join(filter(None, [j.reason, sa, sb, pair.left.text, pair.right.text]))))
 
     return {"det_issues": det_issues, "sem_issues": sem_issues, "det_tokens": det_tokens, "det_cost_usd": det_cost, "sem_tokens": usage["tokens"] - det_tokens, "sem_cost_usd": float(usage["cost"]) - det_cost, "audit_seconds": round(time.perf_counter() - t0, 3)}
 
@@ -207,8 +233,19 @@ def _audit_pdf(pdf_path: Path, embedder: TextEmbedding, settings: Settings, fake
 def _match_issues(predicted: list[PredictedIssue], expected: list[dict[str, Any]]) -> tuple[int, int, int, list[dict[str, Any]]]:
     used, matched, missed = set(), 0, []
     for exp in expected:
-        exp_pages, snip = set(exp.get("pages", [exp["page"]])), str(exp["snippet"]).casefold()
-        hit = next((i for i, p in enumerate(predicted) if i not in used and p.type == exp["type"] and (exp["page"] in p.pages or bool(exp_pages & set(p.pages))) and snip in p.search_text.casefold()), None)
+        exp_pages = set(exp.get("pages", [exp["page"]]))
+        required = [str(item).casefold() for item in (exp.get("required_snippets") or [exp["snippet"]])]
+        hit = next(
+            (
+                i
+                for i, p in enumerate(predicted)
+                if i not in used
+                and p.type == exp["type"]
+                and exp_pages.issubset(set(p.pages))
+                and all(snip in p.search_text.casefold() for snip in required)
+            ),
+            None,
+        )
         if hit is not None:
             used.add(hit); matched += 1
         else:
@@ -264,7 +301,7 @@ def main() -> int:
     lines = [
         "# Prism Evaluation Results", "",
         f"- **Mode**: `{out['mode']}` | **Corpus**: {len(manifests)} PDFs ({n_clean} clean) | **Total Audit Time**: {overall['audit_seconds']:.2f}s",
-        "- **Note**: Deterministic checks and semantic (`llm_pair`) are reported separately. In `fake_llm` mode, a deterministic stub supplies extracted facts and pair verdicts so CI validates extraction wiring, normalization, deterministic rules, and embedding candidate selection at zero API cost.",
+        "- **Test-Stub Disclaimer:** When `Mode` is `fake_llm`, results use deterministic regex stubs (`FakeLLMClient`) on 10 small synthetic PDFs to test pipeline wiring, normalization, deterministic checks, and embedding candidate selection at zero API cost. **They do not measure real-world LLM extraction or semantic accuracy.** Run `make eval-real` to evaluate a live LLM.",
         "", "## Summary (Deterministic vs Semantic)", "",
         "| Group | TP | FP | FN | Precision | Recall | F1 | FP / Clean Doc | Tokens | Cost (USD) | Time (s) |",
         "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",

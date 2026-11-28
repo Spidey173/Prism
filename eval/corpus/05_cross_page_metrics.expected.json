@@ -10,7 +10,13 @@
         1,
         2
       ],
-      "snippet": "18,500"
+      "snippet": "18,500",
+      "required_snippets": [
+        "active users",
+        "Q3 2025",
+        "18,500",
+        "14,200"
+      ]
     }
   ]
 }
